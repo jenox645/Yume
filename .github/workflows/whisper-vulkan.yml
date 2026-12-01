@@ -21,7 +21,7 @@ jobs:
   windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: ggml-org/whisper.cpp
           ref: ${{ env.WHISPER_SHA }}
@@ -47,7 +47,7 @@ jobs:
           Compress-Archive pack/* "whisper-${env:WHISPER_TAG}-vulkan-windows-x64.zip"
           (Get-FileHash "whisper-${env:WHISPER_TAG}-vulkan-windows-x64.zip" -Algorithm SHA256).Hash
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: whisper-vulkan-windows-x64
           path: whisper-*-vulkan-windows-x64.zip
@@ -57,7 +57,7 @@ jobs:
     # The oldest Ubuntu runner, so the binary starts on older systems too
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: ggml-org/whisper.cpp
           ref: ${{ env.WHISPER_SHA }}
@@ -84,7 +84,7 @@ jobs:
           tar -czf "whisper-${WHISPER_TAG}-vulkan-linux-x64.tar.gz" -C pack .
           sha256sum "whisper-${WHISPER_TAG}-vulkan-linux-x64.tar.gz"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: whisper-vulkan-linux-x64
           path: whisper-*-vulkan-linux-x64.tar.gz
