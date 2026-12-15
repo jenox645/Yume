@@ -17,6 +17,7 @@ LIVE_KEYS = {
     "translation_port": "translation_port",
     "translation_backend": "translation_backend",
     "translation_model": "translation_model",
+    "translation_api_key": "translation_api_key",
     "translation_prompt": "translation_prompt",
     "romanization_prompt": "romanization_prompt",
     "vocal_isolation": "vocal_isolation",  # not translation, but re-read live the same way
@@ -42,6 +43,8 @@ def load_live_config(cfg):
             value = cfg[key] if cfg[key] is not None else ""
             if key == "translation_port":
                 value = _port_or(value, _state.translation_port)
+            elif key == "translation_api_key" and not isinstance(value, str):
+                value = ""
             setattr(_state, attr, value)
 
 
@@ -92,6 +95,7 @@ def translation_settings(reload=True):
         "port": _state.translation_port,
         "backend": _state.translation_backend,
         "model": _state.translation_model,
+        "api_key": _state.translation_api_key,
         "prompt": _state.translation_prompt,
         "roma_prompt": _state.romanization_prompt,
     }

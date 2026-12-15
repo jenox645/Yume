@@ -65,9 +65,11 @@ def _status_packages(cfg: dict) -> None:
 def _status_servers(cfg: dict) -> None:
     bi = backend_info(cfg.get("translation_backend", "llamacpp"))
     ws = check_server(cfg["whisper_host"], cfg["whisper_port"], "/health")
-    ts = check_server(cfg["translation_host"], cfg["translation_port"], bi["hp"])
+    key = cfg.get("translation_api_key", "")
+    extra = (key,) if key else ()
+    ts = check_server(cfg["translation_host"], cfg["translation_port"], bi["hp"], *extra)
     if not ts["up"]:
-        ts = check_server(cfg["translation_host"], cfg["translation_port"], HEALTH_PATH_OPENAI)
+        ts = check_server(cfg["translation_host"], cfg["translation_port"], HEALTH_PATH_OPENAI, *extra)
 
     def state(up: bool) -> str:
         return f"{C.GREEN}running{C.RESET}" if up else f"{C.DIM}stopped{C.RESET}"

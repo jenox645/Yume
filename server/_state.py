@@ -67,6 +67,7 @@ translation_host = "127.0.0.1"
 translation_port = 5000
 translation_backend = "llamacpp"
 translation_model = ""  # required by Ollama/LM Studio; llama.cpp serves one model
+translation_api_key = ""  # optional Bearer token for --api-key / remote OpenAI servers
 translation_prompt = ""  # custom template with {src}/{tgt}; "" = built-in
 romanization_prompt = ""  # custom template with {src}/{sys}; "" = built-in
 

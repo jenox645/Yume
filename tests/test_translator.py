@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import email.message
+import io
 import sys
 import json
+import types
 import urllib.error
 import urllib.request
+from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent.parent / "server"))
 
 import _translate  # noqa: E402
@@ -429,7 +434,16 @@ def test_a_cjk_leak_from_a_dedicated_model_is_retried():
         assert tr.translate_batch(["ラスベガスで笑顔"], "ja", "English") == ["smile in Las Vegas"]
 
 
-@pytest.mark.parametrize(("backend", "sent"), [("llamacpp", True), ("ollama", False)])
+@pytest.mark.parametrize(
+    ("backend", "sent"),
+    [
+        ("llamacpp", True),
+        ("custom", True),
+        ("ollama", False),
+        ("lmstudio", False),
+        ("textgenwebui", False),
+    ],
+)
 def test_thinking_is_turned_off_where_the_server_understands_it(backend, sent):
     tr = _translator()
     settings = tr._settings
@@ -453,3 +467,225 @@ def test_thinking_is_turned_off_where_the_server_understands_it(backend, sent):
     with patch.object(urllib.request, "urlopen", urlopen):
         tr._chat([{"role": "user", "content": "x"}], 10)
     assert ("chat_template_kwargs" in seen) is sent
+    if sent:
+        assert seen["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def _http_err(code: int, body: str):
+    return urllib.error.HTTPError(
+        "http://127.0.0.1:1/v1/chat/completions",
+        code,
+        "Bad Request",
+        email.message.Message(),
+        io.BytesIO(body.encode("utf-8")),
+    )
+
+
+def test_http_400_mentioning_chat_template_kwargs_retries_once_and_remembers_per_endpoint():
+    host = "127.0.0.1"
+    tr = _translate.Translator(
+        lambda: {
+            "host": host,
+            "port": 1,
+            "backend": "custom",
+            "model": "qwen3",
+            "api_key": "",
+            "prompt": "",
+            "roma_prompt": "",
+        }
+    )
+    bodies = []
+
+    def urlopen(req, timeout=None):
+        payload = json.loads(req.data)
+        bodies.append((req.full_url, "chat_template_kwargs" in payload, payload.get("response_format", {}).get("type")))
+        if req.full_url.startswith("http://127.0.0.1:1") and "chat_template_kwargs" in payload:
+            raise _http_err(400, '{"error": {"message": "Unrecognized request argument: chat_template_kwargs"}}')
+        reply = {"choices": [{"message": {"content": json.dumps({"translations": ["Hello"]})}}]}
+        return io.BytesIO(json.dumps(reply).encode("utf-8"))
+
+    with patch.object(urllib.request, "urlopen", urlopen):
+        assert tr.translate_batch(["こんにちは"], "ja", "English") == ["Hello"]
+        # Second batch to the same endpoint goes straight without chat_template_kwargs
+        assert tr.translate_batch(["世界"], "ja", "English") == ["Hello"]
+        # Another endpoint has not rejected it: still gets chat_template_kwargs
+        host = "10.0.0.2"
+        assert tr.translate_batch(["世界"], "ja", "English") == ["Hello"]
+
+    assert bodies == [
+        ("http://127.0.0.1:1/v1/chat/completions", True, "json_schema"),
+        ("http://127.0.0.1:1/v1/chat/completions", False, "json_schema"),
+        ("http://127.0.0.1:1/v1/chat/completions", False, "json_schema"),
+        ("http://10.0.0.2:1/v1/chat/completions", True, "json_schema"),
+    ]
+
+
+def test_other_http_400_does_not_disable_thinking_for_endpoint():
+    tr = _translator("custom", "qwen3")
+    bodies = []
+
+    def urlopen(req, timeout=None):
+        payload = json.loads(req.data)
+        bodies.append("chat_template_kwargs" in payload)
+        if payload.get("response_format"):
+            raise _http_err(400, '{"error": "response_format is not supported"}')
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": "[1] Hello"}}]}).encode("utf-8"))
+
+    with patch.object(urllib.request, "urlopen", urlopen):
+        assert tr.translate_batch(["こんにちは"], "ja", "English") == ["Hello"]
+    # json_schema, json_object, plain — every attempt kept chat_template_kwargs
+    assert bodies == [True, True, True]
+
+
+@pytest.mark.parametrize(("api_key", "expected"), [("", None), ("sk-secret-key-9876", "Bearer sk-secret-key-9876")])
+def test_authorization_header_sent_on_chat_health_and_models_when_configured(monkeypatch, api_key, expected):
+    import _api
+    import _state
+    import yume.menus.translation as tl_menu
+    import yume.network as net
+
+    tr = _translate.Translator(
+        lambda: {
+            "host": "10.0.0.5",
+            "port": 8080,
+            "backend": "custom",
+            "model": "qwen3",
+            "api_key": api_key,
+            "prompt": "",
+            "roma_prompt": "",
+        }
+    )
+    auth_seen = []
+
+    def urlopen(req, timeout=None):
+        auth_seen.append((req.full_url, req.get_header("Authorization")))
+        if req.full_url.endswith("/v1/chat/completions"):
+            body = {"choices": [{"message": {"content": "Hello"}}]}
+        else:
+            body = {"data": [{"id": "qwen3"}]}
+        return io.BytesIO(json.dumps(body).encode("utf-8"))
+
+    monkeypatch.setattr(_api, "jsonify", lambda d: d)
+    monkeypatch.setattr(_api._settings, "reload_config", lambda: None)
+    monkeypatch.setattr(_state, "translation_backend", "custom")
+    monkeypatch.setattr(_state, "translation_host", "10.0.0.5")
+    monkeypatch.setattr(_state, "translation_port", 8080)
+    monkeypatch.setattr(_state, "translation_api_key", api_key)
+
+    with patch.object(urllib.request, "urlopen", urlopen):
+        assert tr._chat([{"role": "user", "content": "x"}], 20) == "Hello"
+        assert tr.health()["up"] is True
+        assert _api.list_translation_models()["models"] == [{"id": "qwen3", "name": "qwen3"}]
+        assert net.check_translation_server("10.0.0.5", 8080, {"hp": "/v1/models"}, api_key)["up"] is True
+        with patch.object(tl_menu, "info", MagicMock()):
+            chat_url = "http://10.0.0.5:8080/v1/chat/completions"
+            assert tl_menu._ask_llm(chat_url, "qwen3", "hi", api_key, "custom") == "Hello"
+
+    assert [hdr for _url, hdr in auth_seen] == [expected] * 5
+
+
+def test_api_key_redaction_shows_only_last_four_characters():
+    from yume.menus.translation import redact_api_key
+
+    assert redact_api_key("") == ""
+    assert redact_api_key("   ") == ""
+    assert redact_api_key(None) == ""
+    assert redact_api_key("abc") == "****"
+    assert redact_api_key("abcd") == "****"
+    assert redact_api_key("abcde") == "****bcde"
+    masked = redact_api_key("sk-live-super-secret-9876")
+    assert masked == "****9876"
+    assert "sk-live" not in masked and "super-secret" not in masked
+
+
+def test_api_key_never_leaks_in_errors_reload_logs_or_extension_endpoints(tmp_path, monkeypatch, capsys):
+    import _api
+    import _settings
+    import _state
+
+    secret = "sk-top-secret-token-4321"
+    cfg_path = tmp_path / "yume_config.json"
+    cfg_path.write_text(json.dumps({"translation_api_key": secret, "translation_backend": "custom"}), encoding="utf-8")
+
+    monkeypatch.setattr(_state, "config_file", str(cfg_path))
+    monkeypatch.setattr(_state, "config_mtime", 0.0)
+    monkeypatch.setattr(_state, "translation_api_key", "")
+    monkeypatch.setattr(_state, "translation_backend", "llamacpp")
+    monkeypatch.setattr(_state, "model", object())
+    monkeypatch.setattr(_state, "load_error", "")
+    monkeypatch.setattr(_api._ytdlp, "check_ytdlp", lambda: True)
+    monkeypatch.setattr(_api, "get_gpu_stats", lambda: None)
+
+    settings = _settings.translation_settings(reload=True)
+    assert settings["api_key"] == secret
+    assert secret not in capsys.readouterr().out
+
+    # Echoed key in a 401 body from a remote server is scrubbed before raising or returning
+    tr = _translate.Translator(lambda: {**settings, "host": "10.0.0.5", "port": 8080})
+    with patch.object(urllib.request, "urlopen", side_effect=_http_err(401, f"Incorrect API key provided: {secret}")):
+        with pytest.raises(_translate.TranslationError) as exc:
+            tr._chat([{"role": "user", "content": "x"}], 10)
+        assert secret not in str(exc.value) and "[REDACTED]" in str(exc.value)
+
+    with patch.object(urllib.request, "urlopen", side_effect=RuntimeError(f"auth failed for {secret}")):
+        h = tr.health()
+        assert h["up"] is False and secret not in h["error"]
+        monkeypatch.setattr(_api, "jsonify", lambda d: d)
+        _api.list_translation_models()
+        assert secret not in capsys.readouterr().out
+
+    # /health and /stats never expose translation_api_key to the extension; Host check unchanged
+    assert _api.ALLOWED_HOSTS == {"127.0.0.1", "localhost"}
+    fake_req = types.SimpleNamespace(headers={"X-API-Token": _state.API_TOKEN, "Origin": ""})
+    with patch.object(_api, "request", fake_req), patch.object(_api, "jsonify", lambda d: d):
+        health_body, health_code = _api.health()
+        stats_body = _api.stats()
+    assert health_code == 200
+    dumped = json.dumps({"health": health_body, "stats": stats_body})
+    assert secret not in dumped and "4321" not in dumped and "translation_api_key" not in dumped
+
+
+def test_translation_menu_sets_clears_and_redacts_api_key():
+    import yume.menus.translation as tl_menu
+
+    secret_old = "sk-old-secret-1111"
+    secret_new = "sk-new-secret-9999"
+    cfg = {
+        "translation_backend": "custom",
+        "translation_host": "10.0.0.5",
+        "translation_port": 8080,
+        "translation_api_key": secret_old,
+    }
+    printed = []
+    input_defaults = []
+    saved = MagicMock()
+    # In _menu_backend: 2 -> API key (0 -> Set API key), 2 -> API key (1 -> Clear API key), 5 -> Back
+    arrows = iter([2, 0, 2, 1, 5])
+
+    def fake_arrow(prompt, opts, default=0, **kw):
+        for label, desc in opts:
+            printed.append(f"{label}: {desc}")
+        return next(arrows)
+
+    def fake_input(prompt, default=""):
+        input_defaults.append(default)
+        return secret_new
+
+    say = lambda msg="", *a, **k: printed.append(str(msg))  # noqa: E731
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(tl_menu, "ask_arrow", fake_arrow))
+        stack.enter_context(patch.object(tl_menu, "ask_input", fake_input))
+        stack.enter_context(patch.object(tl_menu, "header", MagicMock()))
+        stack.enter_context(patch.object(tl_menu, "pause", MagicMock()))
+        stack.enter_context(patch.object(tl_menu, "check_translation_server", lambda *a: {"up": True}))
+        for fn_name in ("info", "warn", "error", "success"):
+            stack.enter_context(patch.object(tl_menu, fn_name, say))
+        stack.enter_context(patch("config.save_config", saved))
+        tl_menu._menu_backend(cfg)
+
+    output = "\n".join(printed)
+    assert "****1111" in output and "****9999" in output
+    assert secret_old not in output and secret_new not in output
+    assert input_defaults == [""]  # never passes the current key as ask_input's default
+    assert cfg["translation_api_key"] == ""
+    assert saved.call_count == 2

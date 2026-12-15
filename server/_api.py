@@ -286,7 +286,8 @@ def list_translation_models():
     try:
         ollama = _state.translation_backend == "ollama"
         path = "/api/tags" if ollama else "/v1/models"
-        with urllib.request.urlopen(url + path, timeout=5) as resp:  # nosec B310 — configured LLM endpoint
+        req = urllib.request.Request(url + path, headers=_translate.auth_headers(_state.translation_api_key))
+        with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310 — configured LLM endpoint
             data = json.loads(resp.read())
         if ollama:
             for m in data.get("models", []):
@@ -295,7 +296,7 @@ def list_translation_models():
             for m in data.get("data", []):
                 models.append({"id": m.get("id", "?"), "name": m.get("id", "?")})
     except Exception as e:
-        print(f"[Yume] Model list query failed: {e}")
+        print(f"[Yume] Model list query failed: {_translate.scrub_secret(str(e), _state.translation_api_key)}")
 
     gguf_dir = Path(__file__).parent.parent / "models" / "translation"
     ggufs = []

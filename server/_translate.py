@@ -321,13 +321,41 @@ def _final_line(tr, retry, leaks):
     return strip_cjk(line) if line and leaks else line
 
 
+_THINKING_BACKENDS = ("llamacpp", "custom")
+
+
+def _clean_key(api_key):
+    return re.sub(r"[\r\n]+", "", (api_key or "").strip())
+
+
+def auth_headers(api_key):
+    """Authorization header for an OpenAI-compatible translation server, when a key is set."""
+    key = _clean_key(api_key)
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def scrub_secret(text, api_key):
+    """Strip the configured API key if a server echoed it back in an error body."""
+    key = _clean_key(api_key)
+    return text.replace(key, "[REDACTED]") if key and text else text
+
+
+def _http_detail(err):
+    try:
+        body = err.read().decode("utf-8", "replace")
+    except Exception:
+        body = ""
+    return body or str(getattr(err, "reason", "") or "")
+
+
 class Translator:
     """One instance per server; the LLM worker is its only caller."""
 
     def __init__(self, settings):
-        # settings: callable returning dict(host, port, backend, model, prompt, roma_prompt)
+        # settings: callable returning dict(host, port, backend, model, api_key, prompt, roma_prompt)
         self._settings = settings
         self._mode = {}  # endpoint -> "json_schema" | "json_object" | "plain"
+        self._no_thinking = set()  # endpoints that rejected chat_template_kwargs
         self._lock = threading.Lock()
 
     # ── HTTP ──────────────────────────────────────────────────────────────────
@@ -336,11 +364,35 @@ class Translator:
         s = self._settings()
         return s, f"http://{s['host']}:{s['port']}"  # noqa: S5332 — local LLM backend
 
+    def _send_chat(self, base, body, api_key):
+        req = urllib.request.Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", **auth_headers(api_key)},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:  # nosec B310 — configured LLM endpoint
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            detail = _http_detail(e)
+            if e.code == 400 and "chat_template_kwargs" in body and "chat_template_kwargs" in detail.lower():
+                with self._lock:
+                    self._no_thinking.add(base)
+                without = {k: v for k, v in body.items() if k != "chat_template_kwargs"}
+                return self._send_chat(base, without, api_key)
+            raise TranslationError(f"HTTP {e.code}: {scrub_secret(detail, api_key)[:300]}") from e
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise TranslationError(f"translation server unreachable: {scrub_secret(str(e), api_key)}") from e
+
     def _chat(self, messages, max_tokens, response_format=None, temperature=0.1, sampling=None):
         s, base = self._cfg()
+        api_key = s.get("api_key", "")
         body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "stream": False}
         body.update(sampling or {})
-        if s.get("backend") == "llamacpp":  # a thinking model spent every token before it answered: ""
+        with self._lock:
+            disable_thinking = s.get("backend") in _THINKING_BACKENDS and base not in self._no_thinking
+        if disable_thinking:  # a thinking model spent every token before it answered: ""
             body["chat_template_kwargs"] = {"enable_thinking": False}
         # llama-cpp-python serves exactly one model; every other backend REQUIRES
         # the model name (Ollama rejects requests without it).
@@ -348,39 +400,24 @@ class Translator:
             body["model"] = s["model"]
         if response_format:
             body["response_format"] = response_format
-        req = urllib.request.Request(
-            f"{base}/v1/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:  # nosec B310 — configured LLM endpoint
-                data = json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            detail = ""
-            try:
-                detail = e.read().decode("utf-8", "replace")[:300]
-            except Exception:
-                pass
-            raise TranslationError(f"HTTP {e.code}: {detail}") from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise TranslationError(f"translation server unreachable: {e}") from e
+        data = self._send_chat(base, body, api_key)
         try:
             return data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError, TypeError) as e:
-            raise TranslationError(f"unexpected response: {str(data)[:200]}") from e
+            raise TranslationError(f"unexpected response: {scrub_secret(str(data), api_key)[:200]}") from e
 
     def health(self):
         s, base = self._cfg()
+        api_key = s.get("api_key", "")
         path = "/api/tags" if s.get("backend") == "ollama" else "/v1/models"
+        req = urllib.request.Request(f"{base}{path}", headers=auth_headers(api_key))
         try:
-            with urllib.request.urlopen(f"{base}{path}", timeout=5) as resp:  # nosec B310
+            with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310
                 data = json.loads(resp.read())
             models = [m.get("name") or m.get("id") for m in (data.get("models") or data.get("data") or [])]
             return {"up": True, "backend": s.get("backend"), "address": base, "models": models}
         except Exception as e:
-            return {"up": False, "backend": s.get("backend"), "address": base, "error": str(e)}
+            return {"up": False, "backend": s.get("backend"), "address": base, "error": scrub_secret(str(e), api_key)}
 
     def model_id(self):
         """Identity of what produces translations, for cache keys: backend,

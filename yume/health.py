@@ -173,7 +173,8 @@ def _chk_whisper_srv(wp):
 def _chk_translation_srv(c, tp):
     bk = c.get("translation_backend", "llamacpp")
     bi = backend_info(bk)
-    ts = check_translation_server(c.get("translation_host", "127.0.0.1"), tp, bi)
+    key = c.get("translation_api_key", "")
+    ts = check_translation_server(c.get("translation_host", "127.0.0.1"), tp, bi, *([key] if key else []))
     rows = [_port_row("Translation", tp, ts["up"], bk == "llamacpp")]
     if ts["up"]:
         busy = ts["data"].get("status") == "busy"

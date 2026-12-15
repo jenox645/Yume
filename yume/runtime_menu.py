@@ -82,7 +82,9 @@ def _handle_dead_servers(cfg: dict, procs: servers.Processes) -> bool:
 
 def _status_panel(cfg: dict, bi: dict) -> None:
     ws_up = check_server(cfg["whisper_host"], cfg["whisper_port"], "/health")["up"]
-    ts_up = check_translation_server(cfg["translation_host"], cfg["translation_port"], bi)["up"]
+    key = cfg.get("translation_api_key", "")
+    extra = (key,) if key else ()
+    ts_up = check_translation_server(cfg["translation_host"], cfg["translation_port"], bi, *extra)["up"]
 
     # Word + colour so status is readable without colour vision
     def state(up: bool) -> str:
