@@ -124,7 +124,11 @@ def test_llamacpp_already_running_starts_nothing(said, monkeypatch):
 def test_no_gguf_says_where_to_get_one(said, monkeypatch):
     llama = Llama(monkeypatch, said, gguf=None)
     assert llama.go() is False
-    assert has(said, "No .gguf model found") and has(said, "Download GGUF Model") and said[-1] == "pause"
+    assert (
+        has(said, "No .gguf model found")
+        and has(said, "Tools and fonts → Download Translation Model")
+        and said[-1] == "pause"
+    )
     assert llama.spawned == []
 
 

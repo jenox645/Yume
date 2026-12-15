@@ -362,7 +362,7 @@ def _test_translation(cfg: dict) -> None:
     if not st["up"]:
         error(f"Server not reachable at {h}:{p}")
         if bk == "llamacpp":
-            warn("Make sure you launched Yume first (main menu → Launch Yume)")
+            warn("Make sure you started Yume first (main menu → Start Yume)")
             info(f"{C.DIM}The translation server starts automatically when you launch.{C.RESET}")
         pause()
         return

@@ -19,7 +19,7 @@ def menu_one_click(cfg: dict) -> None:
 
     while True:
         header("One-click start")
-        info("When this is on, the extension's Enable button starts Yume by itself —")
+        info("When this is on, pressing Turn subtitles on in the browser starts Yume by itself —")
         info("no launcher window. Yume then stops on its own when you stop watching.")
         print()
         browsers = native_host.registered_browsers()

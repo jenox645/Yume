@@ -226,7 +226,7 @@ test('a Yume that stopped is reported as such, and polling ends', async () => {
   s._schedulePoll = () => { scheduled++; };
   for (let i = 0; i < 3; i++) await s._poll(s.generation);
   const errors = events.filter((e) => e.type === 'display-error').map((e) => e.detail.message);
-  assert.deepEqual(errors, ['Whisper (exit code 1) stopped unexpectedly — press Enable to start it again']);
+  assert.deepEqual(errors, ['Whisper (exit code 1) stopped unexpectedly — press Turn subtitles on in the Yume popup to start it again']);
   assert.equal(scheduled, 2);  // the two polls before it gave up
 });
 
@@ -298,6 +298,47 @@ test('refresh() polls right away (blacklist edits show at once)', () => {
   s.jobId = 'a'.repeat(32);
   s.refresh();
   assert.deepEqual(polls, [0]);
+});
+
+test('seeking into an uncovered region shows progress and polls at once; covered gaps stay empty', () => {
+  const video = { currentTime: 2, duration: 100 };
+  const { ctx, events } = load('session.js', { video });
+  const s = new ctx.SubtitleSession();
+  s.video = video;
+  s.active = true;
+  s.jobId = 'a'.repeat(32);
+  const polls = [];
+  s._schedulePoll = (delay) => polls.push(delay);
+
+  s._apply({
+    status: 'transcribing', rev: 1,
+    progress: { regions_done: 1, regions_total: 4, covered: [[0, 25]] },
+    segments: [{ id: 1, start: 1, end: 3, text: 'hello', translation: 'hi', romaji: '', hidden: false }],
+  });
+  events.length = 0;
+
+  // Quiet moment inside a covered region: no line, no "Transcribing..." box
+  video.currentTime = 10;
+  s._render();
+  assert.equal(events.filter((e) => e.type === 'display-subtitle').pop().detail.original, '');
+  assert.deepEqual(events.filter((e) => e.type === 'display-status'), []);
+
+  // Seek ahead to 60 s (not covered yet): tells the user and nudges the server
+  video.currentTime = 60;
+  s._onSeek();
+  assert.deepEqual(polls, [0]);
+  const waiting = events.filter((e) => e.type === 'display-status').pop().detail;
+  assert.deepEqual([waiting.message, waiting.type], ['Transcribing...', 'loading']);
+
+  // That region finishes with no vocals (instrumental): clears the waiting status
+  events.length = 0;
+  s._apply({
+    status: 'transcribing', rev: 2,
+    progress: { regions_done: 2, regions_total: 4, covered: [[0, 25], [50, 75]] },
+    segments: [],
+  });
+  const cleared = events.filter((e) => e.type === 'display-status').pop().detail;
+  assert.deepEqual([cleared.message, cleared.type], ['', 'info']);
 });
 
 // ── content.js: start / stop ordering ────────────────────────────────────────
@@ -791,6 +832,20 @@ test('an empty window does not cover the video', () => {
   assert.equal(win.element.dataset.empty, 'true');
   win.updateSubtitle('line', 'ligne', '');
   assert.equal(win.element.dataset.empty, 'false');
+
+  // After a line clears, a new catch-up status can appear, and '' hides the box again
+  win.updateSubtitle('', '', '');
+  assert.equal(win.isPlaying, false);
+  win.updateStatus('Transcribing...', 'loading');
+  assert.equal(parts['.subtitle-status'].textContent, 'Transcribing...');
+  assert.equal(win.element.dataset.empty, 'false');
+  win.updateStatus('', 'info');
+  assert.equal(parts['.subtitle-status'].style.display, 'none');
+  assert.equal(win.element.dataset.empty, 'true');
+
+  // The buffer becoming ready in a quiet gap between lines says nothing in the box
+  win.showReady();
+  assert.equal(parts['.subtitle-status'].style.display, 'none');
 });
 
 test('vertical is for Japanese and Chinese: other scripts keep the plain box', () => {
@@ -923,5 +978,15 @@ test('popup.html: tabs follow tablist/tab/tabpanel ARIA wiring and icon buttons 
   for (const [, attrs, text] of html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {
     const plain = text.replace(/<[^>]+>/g, '').replace(/&#\d+;|&[a-z]+;/gi, '').trim();
     if (!/\w/.test(plain)) assert.match(attrs, /\baria-label="[^"]+\w[^"]*"/, attrs);
+  }
+});
+
+test('popup: offline hints name Turn subtitles on and never ask for a missing Refresh or Enable button', () => {
+  const { ctx } = loadPopup();
+  const withoutHelper = ctx.serverHint(false, { ok: false }, false);
+  const withHelper = ctx.serverHint(false, { ok: true, last_error: '' }, false);
+  for (const hint of [withoutHelper, withHelper]) {
+    assert.match(hint, /Turn subtitles on/);
+    assert.doesNotMatch(hint, /\bEnable\b|\bRefresh\b/);
   }
 });

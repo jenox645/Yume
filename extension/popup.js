@@ -397,7 +397,7 @@ function requestSiteAccess() {
   const statusMsg = document.getElementById('statusMessage');
   return chrome.permissions.request({ origins: ['http://*/*', 'https://*/*'] }).then((granted) => {
     if (granted) $('grantAccess').style.display = 'none';
-    flash(statusMsg, granted ? 'Access granted — reload the page (F5), then press Enable.' : 'Access not granted.',
+    flash(statusMsg, granted ? 'Access granted — reload the page (F5), then press Turn subtitles on.' : 'Access not granted.',
       granted ? 'success' : 'error', 0);
   });
 }
@@ -528,14 +528,14 @@ function translationView(t, whisperUp) {
 
 // What to do when something is down (shown only then)
 function serverHint(whisperUp, svc, starting) {
-  if (whisperUp) return 'Translation server not reachable — check it in the Yume CLI (Settings → Translation settings).';
+  if (whisperUp) return 'Translation server is not reachable — check Settings → Translation settings in the Yume CLI.';
   if (starting) return 'Yume is starting — the first start can take a few minutes.';
   if (svc.ok) {
     return (svc.last_error ? `Last start failed: ${svc.last_error}. ` : '') +
-      'Press Enable on a video (or Start Yume) — it starts by itself.';
+      'Press Turn subtitles on (or Start Yume) — it starts by itself.';
   }
-  return 'Server offline? Start Yume first (double-click START_YUME), then click Refresh. ' +
-    'Tip: "python pocket_yume.py autostart on" lets Enable start it for you.';
+  return 'Yume is not running yet. Start it with START_YUME (or "python pocket_yume.py launch"), then press Turn subtitles on. ' +
+    'Tip: "python pocket_yume.py autostart on" lets Turn subtitles on start it for you.';
 }
 
 let _svcStatus = null;
@@ -656,7 +656,10 @@ async function setCustomStreamUrl() {
   // (a running one is restarted). It used to only store it.
   let status = null;
   try { status = await sendToTab({ action: 'GET_STATUS' }); } catch (_e) { /* no content script */ }
-  if (!status?.success) { flash(statusEl, '✓ Stream URL set. Click Enable on the video page to start.', 'success', 0); return; }
+  if (!status?.success) {
+    flash(statusEl, '✓ Stream URL set. Reload the video page (F5), open Yume, and press Turn subtitles on.', 'success', 0);
+    return;
+  }
   flash(statusEl, '✓ Stream URL set — starting...', 'success', 4000);
   if (status.active) await sendToTab({ action: 'TOGGLE_SUBTITLES' }).catch(() => {});
   await toggleSubtitles();
