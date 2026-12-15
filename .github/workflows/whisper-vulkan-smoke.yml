@@ -1,0 +1,65 @@
+name: whisper.cpp Linux Vulkan Smoke
+
+# Proves in CI that the Linux whisper-server Vulkan build starts on Vulkan
+# (Mesa lavapipe software driver) and transcribes without error.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - server/_whispercpp.py
+      - server/whisper_cpp.json
+      - yume/whisper_cpp.py
+      - .github/workflows/whisper-vulkan-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Linux Vulkan Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install Python deps
+        run: pip install numpy==2.4.6
+
+      - name: Install Mesa Vulkan driver (lavapipe)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary
+
+      - name: Download and unpack Linux whisper-server
+        run: |
+          TAG=$(python -c "import json; print(json.load(open('server/whisper_cpp.json', encoding='utf-8'))['tag'])")
+          ARCHIVE=$(python -c "import json; print(json.load(open('server/whisper_cpp.json', encoding='utf-8'))['builds']['linux']['name'])")
+          SHA256=$(python -c "import json; print(json.load(open('server/whisper_cpp.json', encoding='utf-8'))['builds']['linux']['sha256'])")
+          curl -fsSL --retry 3 --retry-delay 5 -o "/tmp/${ARCHIVE}" "https://github.com/jenox645/Yume/releases/download/${TAG}/${ARCHIVE}"
+          echo "${SHA256}  /tmp/${ARCHIVE}" | sha256sum -c -
+          mkdir -p tools/whisper.cpp
+          tar -xzf "/tmp/${ARCHIVE}" -C tools/whisper.cpp
+          chmod +x tools/whisper.cpp/whisper-server
+          rm -f "/tmp/${ARCHIVE}"
+
+      - name: Download tiny model
+        run: |
+          MODEL_REPO=$(python -c "import json; print(json.load(open('server/whisper_cpp.json', encoding='utf-8'))['model_repo'])")
+          MODEL_FILE=$(python -c "import json; print(json.load(open('server/whisper_cpp.json', encoding='utf-8'))['models']['tiny']['file'])")
+          MODEL_SHA=$(python -c "import json; print(json.load(open('server/whisper_cpp.json', encoding='utf-8'))['models']['tiny']['sha256'])")
+          mkdir -p models/whisper
+          curl -fsSL --retry 3 --retry-delay 5 -o "models/whisper/${MODEL_FILE}" "${MODEL_REPO}/${MODEL_FILE}"
+          echo "${MODEL_SHA}  models/whisper/${MODEL_FILE}" | sha256sum -c -
+
+      - name: Run Vulkan smoke test
+        run: python tests/ci/whisper_vulkan_smoke.py --require-binary
