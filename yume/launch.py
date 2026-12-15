@@ -14,13 +14,13 @@ import sys
 from pathlib import Path
 
 from yume import servers
-from yume.constants import VERSION, GGUF_DIR, LOGS_DIR, IS_WIN, BACKEND_INFO, DEFAULT_OLLAMA_MODEL, backend_info
+from yume.constants import GGUF_DIR, LOGS_DIR, IS_WIN, BACKEND_INFO, DEFAULT_OLLAMA_MODEL, backend_info
 from yume.hardware import detect_gpu
 from yume.network import check_ollama_models, check_translation_server, discover_servers, reset_api_token
 from yume.ports import ensure_port_free, find_free_port, is_port_free, kill_port_process
 from yume.resource_check import check_resources
 from yume.runtime_menu import runtime_menu
-from yume.ui import C, Spinner, ask_yn, clear, error, header, info, pause, success, warn
+from yume.ui import C, Spinner, ask_yn, error, header, info, pause, success, warn
 from yume.utils import _run, _try_import
 
 
@@ -174,15 +174,6 @@ def _launch_inner(cfg: dict, procs: servers.Processes) -> None:
         return
 
     bk = cfg.get("translation_backend", "llamacpp")
-    clear()
-    print()
-    success(f"Yume is running!  {C.DIM}v{VERSION}{C.RESET}")
-    tn = BACKEND_INFO.get(bk, {}).get("name", bk)
-    print(f"  {C.CYAN}Whisper{C.RESET}      http://{cfg['whisper_host']}:{cfg['whisper_port']}")  # noqa: S5332 — display only, local server
-    print(f"  {C.MAGENTA}Translation{C.RESET}  http://{cfg['translation_host']}:{cfg['translation_port']}  ({tn})")  # noqa: S5332 — display only, local server
-    print()
-    info(f"{C.DIM}Chrome -> Japanese video -> Yume extension -> Enable{C.RESET}")
-    print()
     runtime_menu(cfg, procs, bk)
 
 
@@ -222,7 +213,7 @@ def _pick_gguf(cfg: dict) -> str | None:
     gp = servers.resolve_gguf(cfg)
     if gp is None:
         error("No .gguf model found in models/translation/")
-        info("Fix: Main Menu → Tools → Download GGUF Model")
+        info("Fix: Main Menu → Tools and fonts → Download Translation Model")
         info(f"Or: place a .gguf file in {GGUF_DIR}")
         pause()
     elif gp != configured:

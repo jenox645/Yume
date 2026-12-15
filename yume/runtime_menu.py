@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from yume import servers
-from yume.constants import LOGS_DIR, backend_info
+from yume.constants import LOGS_DIR, VERSION, backend_info
 from yume.network import check_server, check_translation_server
 from yume.ui import C, ask_arrow, ask_yn, clear, error, info, pause, section, success, warn
 
@@ -72,7 +72,7 @@ def _handle_dead_servers(cfg: dict, procs: servers.Processes) -> bool:
     for name, p in dead:
         error(f"{name} exited with code {p.returncode}")
     info(f"Its log: {C.CYAN}{LOGS_DIR}{C.RESET}")
-    if ask_yn("Stop the other servers and go back to the main menu (choose Launch to restart)?", True):
+    if ask_yn("Stop the other servers and go back to the main menu (choose Start Yume to restart)?", True):
         _stop_all(cfg, procs)
         return True
     for item in dead:  # keep going with what still runs; don't ask again
@@ -90,9 +90,17 @@ def _status_panel(cfg: dict, bi: dict) -> None:
     def state(up: bool) -> str:
         return f"{C.GREEN}running{C.RESET}" if up else f"{C.RED}down{C.RESET}"
 
+    if ws_up and ts_up:
+        success(f"{C.BOLD}Yume is running{C.RESET}  {C.DIM}v{VERSION}{C.RESET}")
+    else:
+        warn(f"{C.BOLD}Yume is running with a server down{C.RESET}  {C.DIM}v{VERSION}{C.RESET}")
     print()
-    print(f"  Whisper     {cfg['whisper_host']}:{cfg['whisper_port']}  {state(ws_up)}")
-    print(f"  Translator  {cfg['translation_host']}:{cfg['translation_port']}  {state(ts_up)}")
+    note = f"{C.DIM}({bi.get('name', 'translator')}){C.RESET}"
+    print(f"  Speech (Whisper)  {cfg['whisper_host']}:{cfg['whisper_port']}  {state(ws_up)}")
+    print(f"  Translator        {cfg['translation_host']}:{cfg['translation_port']}  {state(ts_up)}  {note}")
+    print()
+    info("Next: open a video in your browser, click the Yume icon, and press Turn subtitles on.")
+    info(f"{C.DIM}Keep this window open while watching — closing it stops subtitles.{C.RESET}")
 
 
 def _runtime_actions() -> list[tuple[str, str, object]]:
@@ -134,7 +142,7 @@ def runtime_menu(cfg: dict, procs: servers.Processes, bk: str) -> None:
                 "Runtime:",
                 [(label, desc) for label, desc, _ in actions]
                 + [("Stop & Return", "Shut down all servers and go back to main menu")],
-                default=stop,
+                default=0,
                 allow_back=False,
             )
             if ch is not None and ch < stop:

@@ -369,9 +369,12 @@ class SubtitleWindow {
       [q('.subtitle-english'), english, s.showEnglish !== false, s.targetLanguage === 'Arabic'],
       [q('.subtitle-romaji'), romaji, s.showRomaji === true, null],
     ];
-    if (this.element.dataset) this.element.dataset.empty = String(!original && !english);
+    const statusEl = q('.subtitle-status');
+    const statusVisible = Boolean(statusEl?.textContent) && statusEl.style.display !== 'none';
+    if (this.element.dataset) this.element.dataset.empty = String(!original && !english && !statusVisible);
     if (!original && !english) {
       for (const [el] of lines) if (el) { el.textContent = ''; el.style.display = 'none'; }
+      this.isPlaying = false;
       this.currentOriginal = ''; this.currentEnglish = ''; this.currentRomaji = '';
       return;
     }
@@ -385,7 +388,6 @@ class SubtitleWindow {
     this.currentRomaji   = romaji || '';
     this.currentConfidence = confidence;
 
-    const statusEl = q('.subtitle-status');
     if (statusEl) statusEl.style.display = 'none';
     for (const [el, text, shown, rtl] of lines) {
       if (!el) continue;
@@ -466,8 +468,13 @@ class SubtitleWindow {
 
   updateStatus(message, type = 'info') {
     if (this.isPlaying || !this.element) return;
-    if (this.element.dataset) this.element.dataset.empty = 'false';
     const statusEl = this.element.querySelector('.subtitle-status');
+    if (!message) {
+      if (statusEl) { statusEl.textContent = ''; statusEl.style.display = 'none'; }
+      if (this.element.dataset) this.element.dataset.empty = 'true';
+      return;
+    }
+    if (this.element.dataset) this.element.dataset.empty = 'false';
     if (statusEl) {
       statusEl.textContent = message;
       statusEl.style.display = 'block';

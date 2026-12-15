@@ -138,7 +138,6 @@ class Launch:
             "_start_whisper": self._start("whisper"),
             "runtime_menu": self.runtime,
             "ask_yn": MagicMock(side_effect=self.yns),
-            "clear": MagicMock(),
             "pause": MagicMock(),
             "info": MagicMock(),
             "warn": MagicMock(),
@@ -273,3 +272,21 @@ def test_runtime_logs_show_yume_lines_not_health_checks(tmp_path, capsys):
     runtime([5, 6], yns=[True], tmp=tmp_path)
     out = capsys.readouterr().out
     assert "[Yume] Region 1/6" in out and "POST /jobs" in out and "GET /health" not in out
+
+
+def test_runtime_menu_shows_next_steps_and_defaults_away_from_stop(capsys):
+    defaults = []
+    cfg = {"whisper_host": "127.0.0.1", "whisper_port": 5001, "translation_host": "127.0.0.1", "translation_port": 5000}
+    with (
+        patch.object(rt, "ask_arrow", lambda _p, opts, default=0, **k: defaults.append(default) or len(opts) - 1),
+        patch.object(rt, "ask_yn", lambda *a, **k: True),
+        patch.object(rt, "check_server", lambda *a: {"up": True}),
+        patch.object(rt, "check_translation_server", lambda *a: {"up": True}),
+        patch.object(rt, "clear", lambda: None),
+    ):
+        rt.runtime_menu(cfg, FakeProcs([("Whisper", None)]), "llamacpp")
+    out = capsys.readouterr().out
+    assert defaults == [0]
+    assert "Yume is running" in out
+    assert "Turn subtitles on" in out
+    assert "Keep this window open while watching" in out

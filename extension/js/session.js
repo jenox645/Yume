@@ -46,9 +46,13 @@ class SubtitleSession {
     this._pollTimer = null;
     this._readySignaled = false;
     this._unreachable = 0;  // consecutive polls that got no answer
+    this._waitingStatus = '';
 
     this._onTime = () => this._render();
-    this._onSeek = () => this._render(true);  // karaoke re-times a line sought into
+    this._onSeek = () => {
+      this._render(true);  // karaoke re-times a line sought into
+      if (this.status !== 'done' && this.status !== 'error') this.refresh();
+    };
     this._onPlayState = () => window.dispatchEvent(
       new CustomEvent('video-playing', { detail: { playing: !this.video?.paused } }));
     this._onStorage = (changes) => {
@@ -126,6 +130,8 @@ class SubtitleSession {
     this.segments.clear();
     this.cues = [];
     this.current = null;
+    this.progress = null;
+    this._waitingStatus = '';
     this.jobId = null;
     this.rev = 0;
     this.notice = '';
@@ -230,6 +236,7 @@ class SubtitleSession {
     // if the new snapshot is empty, or stale lines would stay on screen.
     this.segments.clear();
     this.cues = [];
+    this._waitingStatus = '';
     this._apply(r.data);
     this._render(true);
   }
@@ -274,7 +281,7 @@ class SubtitleSession {
   async _lostContact() {
     const s = await SubtitleSession.yume('status');
     if (s.ok && s.state === 'stopped') {
-      this._fail(`${s.last_error || 'Yume stopped'} — press Enable to start it again`);
+      this._fail(`${s.last_error || 'Yume stopped'} — press Turn subtitles on in the Yume popup to start it again`);
       return false;
     }
     this._status('Lost contact with the Yume server — retrying...', 'loading');
@@ -294,6 +301,8 @@ class SubtitleSession {
     if (!this.cues.length) {
       const [msg, type] = SubtitleSession.waitingMessage(snap.status, p);
       if (msg) this._status(msg, type);
+    } else if (!changed && !this.current) {
+      this._render();
     }
   }
 
@@ -335,13 +344,25 @@ class SubtitleSession {
   // What the window says while there is no line yet: [message, type]
   static waitingMessage(status, p) {
     if (status === 'done' && p.regions_total > 0 && p.regions_failed === p.regions_total) {
-      return ['Transcription failed — see Diagnostics in the popup; press Enable again to retry', 'error'];
+      return ['Transcription failed — see More → Diagnostics in the Yume popup, then press Turn subtitles on to retry', 'error'];
     }
     const msg = {
       starting: 'Starting...', downloading: 'Downloading audio...', separating: 'Separating the vocals...',
       transcribing: 'Transcribing...', translating: 'Translating...', done: 'No vocals detected in this video',
     }[status];
     return [msg, status === 'done' ? 'info' : 'loading'];
+  }
+
+  // Has Whisper finished the region containing t? null when `covered` is absent.
+  static isCovered(progress, t) {
+    if (!Array.isArray(progress?.covered)) return null;
+    return progress.covered.some(([start, end]) => t >= start && t <= end);
+  }
+
+  _uncoveredMessage(t) {
+    if (!['starting', 'downloading', 'separating', 'transcribing'].includes(this.status)) return '';
+    if (SubtitleSession.isCovered(this.progress, Math.max(0, t)) !== false) return '';
+    return SubtitleSession.waitingMessage(this.status, this.progress || {})[0] || '';
   }
 
   _fail(message) {
@@ -371,8 +392,11 @@ class SubtitleSession {
     // so the lookup happens 1 s back in the track
     const t = this.video.currentTime - this.timingOffset;
     const show = this._cueToShow(t);
-    if (!force && show === this.current) return;
+    const waiting = show ? '' : this._uncoveredMessage(t);
+    if (!force && show === this.current && waiting === this._waitingStatus) return;
+    const prevWaiting = this._waitingStatus;
     this.current = show;
+    this._waitingStatus = waiting;
     window.dispatchEvent(new CustomEvent('display-subtitle', {
       detail: show
         ? {
@@ -386,6 +410,8 @@ class SubtitleSession {
         }
         : { original: '', english: '', romaji: '' },
     }));
+    if (waiting) this._status(waiting, 'loading');
+    else if (prevWaiting && !show) this._status('', 'info');
   }
 
   _cueToShow(t) {
