@@ -240,7 +240,8 @@ function showPane(tab) {
     const on = t === tab;
     t.setAttribute('aria-selected', String(on));
     t.tabIndex = on ? 0 : -1;
-    $(t.dataset.pane).hidden = !on;
+    const pane = $(t.getAttribute?.('aria-controls') || t.dataset?.pane);
+    if (pane) pane.hidden = !on;
   });
 }
 
@@ -249,10 +250,14 @@ function setupTabs() {
   tabs.forEach((tab, i) => {
     tab.addEventListener('click', () => showPane(tab));
     tab.addEventListener('keydown', (e) => {
-      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-      if (!step) return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      let next;
+      if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length];
+      else if (e.key === 'ArrowLeft') next = tabs[(i - 1 + tabs.length) % tabs.length];
+      else if (e.key === 'Home') next = tabs[0];
+      else if (e.key === 'End') next = tabs[tabs.length - 1];
+      if (!next) return;
       e.preventDefault();
-      const next = tabs[(i + step + tabs.length) % tabs.length];
       showPane(next);
       next.focus();
     });
@@ -672,20 +677,20 @@ async function loadModels() {
   infoEl.innerHTML = '<span class="model-label">Loading...</span>';
   const r = await api({ path: '/translation/models', timeout: 10000 });
   if (!r.ok) {
-    setHtml(infoEl, `<span class="model-label" style="color:var(--text-dim)">${_escapeHtml(r.data?.error || 'Server not running')}</span>`);
+    setHtml(infoEl, `<span class="model-label">${_escapeHtml(r.data?.error || 'Server not running')}</span>`);
     return;
   }
   const d = r.data;
   let html = `<span class="model-label">Backend: <b>${_escapeHtml(d.backend || '?')}</b></span>`;
   if ((d.models || []).length) {
-    html += '<div style="margin-top:6px;font-size:11px;color:var(--text-secondary)">Loaded:</div>';
-    for (const m of d.models) html += `<div style="font-size:12px;color:var(--text-primary);padding:2px 0">• ${_escapeHtml(m.name)}</div>`;
+    html += '<div style="margin-top:6px;font-size:11px;color:var(--sub)">Loaded:</div>';
+    for (const m of d.models) html += `<div style="font-size:12px;color:var(--ink);padding:2px 0">• ${_escapeHtml(m.name)}</div>`;
   }
   if ((d.local_ggufs || []).length) {
-    html += '<div style="margin-top:6px;font-size:11px;color:var(--text-secondary)">Local GGUFs:</div>';
-    for (const g of d.local_ggufs) html += `<div style="font-size:12px;color:var(--text-primary);padding:2px 0">• ${_escapeHtml(g.name)} <span style="color:var(--text-dim)">(${_escapeHtml(g.size_mb)} MB)</span></div>`;
+    html += '<div style="margin-top:6px;font-size:11px;color:var(--sub)">Local GGUFs:</div>';
+    for (const g of d.local_ggufs) html += `<div style="font-size:12px;color:var(--ink);padding:2px 0">• ${_escapeHtml(g.name)} <span style="color:var(--sub)">(${_escapeHtml(g.size_mb)} MB)</span></div>`;
   }
-  if (d.note) html += `<div style="margin-top:6px;font-size:10px;color:var(--border-gold);font-style:italic">${_escapeHtml(d.note)}</div>`;
+  if (d.note) html += `<div style="margin-top:6px;font-size:10px;color:var(--sub);font-style:italic">${_escapeHtml(d.note)}</div>`;
   setHtml(infoEl, html);
 }
 
@@ -710,7 +715,7 @@ async function fetchDiagnostics() {
     d.status?.toUpperCase(), `regions ${p.regions_done || 0}/${p.regions_total || '?'}`,
     `lines ${p.lines || 0}`, p.translated !== undefined ? `translated ${p.translated}` : '', d.error,
   ].filter(Boolean).join(' | ');
-  if (!d.events.length) { logEl.innerHTML = '<div style="color:var(--text-dim);font-style:italic">No entries yet</div>'; return; }
+  if (!d.events.length) { logEl.innerHTML = '<div style="color:var(--sub);font-style:italic">No entries yet</div>'; return; }
   const rows = d.events.map((e) => {
     const time = new Date(e.t * 1000).toLocaleTimeString('en-GB', { hour12: false });
     return `<div class="diag-entry"><span class="diag-time">${_escapeHtml(time)}</span>` +
@@ -747,7 +752,7 @@ async function loadBlacklist() {
   const rows = list.map((item, i) => `
     <div class="blacklist-item">
       <span class="blacklist-text">${_escapeHtml(item)}</span>
-      <button class="blacklist-remove" data-index="${i}" title="Remove" aria-label="Remove ${_escapeHtml(item)} from the blacklist">×</button>
+      <button type="button" class="blacklist-remove" data-index="${i}" title="Remove" aria-label="Remove ${_escapeHtml(item)} from the blacklist">×</button>
     </div>`).join('');
   setHtml(container, rows);
   container.querySelectorAll('.blacklist-remove').forEach(btn => btn.addEventListener('click', async () => {
@@ -771,8 +776,8 @@ async function reportHallucination() {
     <div class="preview-label">Captured:</div>
     <div class="preview-text">${_escapeHtml(text)}</div>
     <div style="display:flex;gap:6px;margin-top:6px">
-      <button class="yume-button primary preview-confirm" style="flex:1;padding:4px 8px;font-size:11px">Add to Blacklist</button>
-      <button class="yume-button secondary preview-cancel" style="flex:1;padding:4px 8px;font-size:11px">Cancel</button>
+      <button type="button" class="yume-button primary preview-confirm" style="flex:1;padding:4px 8px;font-size:11px">Add to Blacklist</button>
+      <button type="button" class="yume-button secondary preview-cancel" style="flex:1;padding:4px 8px;font-size:11px">Cancel</button>
     </div>`);
   previewEl.querySelector('.preview-confirm').addEventListener('click', async () => {
     previewEl.style.display = 'none';
@@ -813,11 +818,11 @@ async function fetchStats() {
   let html = '';
   if (s.gpu) {
     const pct = Math.round((s.gpu.vram_used_mb / s.gpu.vram_total_mb) * 100) || 0;
-    const color = pct > 90 ? 'var(--accent-red)' : pct > 70 ? 'var(--border-gold)' : 'var(--accent-green)';
+    const color = pct > 90 ? 'var(--bad)' : pct > 70 ? 'var(--seal)' : 'var(--good)';
     html += `<div style="margin-bottom:8px"><b>${_escapeHtml(s.gpu.gpu_name)}</b><br>`;
     html += '<div style="display:flex;align-items:center;gap:8px;margin:4px 0">';
-    html += '<div style="flex:1;height:8px;background:rgba(255,255,255,0.1);border-radius:4px;overflow:hidden">';
-    html += `<div style="width:${pct}%;height:100%;background:${color};border-radius:4px"></div></div>`;
+    html += '<div style="flex:1;height:8px;background:var(--band);border:1px solid var(--line);overflow:hidden">';
+    html += `<div style="width:${pct}%;height:100%;background:${color}"></div></div>`;
     html += `<span style="font-size:11px;color:${color}">${n(s.gpu.vram_used_mb)}/${n(s.gpu.vram_total_mb)} MB</span></div>`;
     html += `GPU: ${n(s.gpu.gpu_util_pct)}% &nbsp;|&nbsp; ${n(s.gpu.gpu_temp_c)}°C</div>`;
   }
@@ -901,15 +906,15 @@ async function loadHistory() {
   const { settings = {} } = await chrome.storage.local.get(['settings']);
   const rows = entries.map((e, i) => {
     const date = e.last_used ? new Date(e.last_used * 1000).toLocaleDateString() : '';
-    const label = (e.title || e.video_key).slice(0, 60);
+    const label = (e.title || e.video_key || 'video').slice(0, 60);
     const pct = e.regions_total ? Math.round((e.regions_done / e.regions_total) * 100) : 0;
     return `
       <div class="blacklist-item">
         <span class="blacklist-text" title="${_escapeHtml(e.url || '')}">${_escapeHtml(label)}
-          <span style="color:var(--text-dim);font-size:10px;display:block">${_escapeHtml(date)} · ${_escapeHtml(e.language)} · ${_escapeHtml(e.model)} · ${pct}%</span>
+          <span style="color:var(--sub);font-size:10px;display:block">${_escapeHtml(date)} · ${_escapeHtml(e.language)} · ${_escapeHtml(e.model)} · ${pct}%</span>
         </span>
-        <button class="yume-button secondary hist-srt" data-i="${i}" aria-label="Download the SRT of ${_escapeHtml(label)}" style="padding:2px 8px;font-size:10px;margin-top:0">SRT</button>
-        <button class="blacklist-remove hist-del" data-i="${i}" title="Remove" aria-label="Remove ${_escapeHtml(label)} from History">×</button>
+        <button type="button" class="yume-button secondary hist-srt" data-i="${i}" aria-label="Download the SRT of ${_escapeHtml(label)}" style="padding:2px 8px;font-size:10px;margin-top:0">SRT</button>
+        <button type="button" class="blacklist-remove hist-del" data-i="${i}" title="Remove" aria-label="Remove ${_escapeHtml(label)} from History">×</button>
       </div>`;
   }).join('');
   setHtml(listEl, rows);
@@ -986,9 +991,11 @@ function setupEventListeners() {
   on('toggleBlacklistView', 'click', () => {
     blacklistVisible = !blacklistVisible;
     $('blacklistContainer').style.display = blacklistVisible ? '' : 'none';
+    const label = blacklistVisible ? 'Hide the blacklist' : 'Show the blacklist';
     $('toggleBlacklistView').textContent = blacklistVisible ? '▲' : '▼';
+    $('toggleBlacklistView').title = label;
     $('toggleBlacklistView').setAttribute('aria-expanded', String(blacklistVisible));
-    $('toggleBlacklistView').setAttribute('aria-label', blacklistVisible ? 'Hide the blacklist' : 'Show the blacklist');
+    $('toggleBlacklistView').setAttribute('aria-label', label);
     if (blacklistVisible) return loadBlacklist();
   });
 

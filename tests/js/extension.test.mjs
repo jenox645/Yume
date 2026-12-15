@@ -843,3 +843,85 @@ test('popup: the shortcut hint names the browser\'s own shortcuts page', () => {
     assert.match(ctx.document.getElementById('shortcutHint').textContent, page);
   }
 });
+
+test('popup: Left/Right/Home/End keys move between tabs and keep ARIA state in sync', () => {
+  const { ctx, controls } = loadPopup();
+  const names = ['watch', 'look', 'models', 'more'];
+  let focused = null;
+  const tabs = names.map((name, i) => {
+    const paneId = `pane-${name}`;
+    controls[paneId] = { hidden: i !== 0 };
+    const attrs = { 'aria-controls': paneId, 'aria-selected': String(i === 0) };
+    const handlers = {};
+    const tab = {
+      id: `tab-${name}`,
+      tabIndex: i === 0 ? 0 : -1,
+      dataset: { pane: paneId },
+      getAttribute: (k) => attrs[k],
+      setAttribute: (k, v) => { attrs[k] = v; },
+      addEventListener: (ev, fn) => { handlers[ev] = fn; },
+      focus: () => { focused = tab; },
+      dispatch: (ev, e) => handlers[ev](e),
+    };
+    return tab;
+  });
+  focused = tabs[0];
+  ctx.document.querySelectorAll = (sel) => (sel === '[role="tab"]' ? tabs : []);
+  ctx.setupTabs();
+
+  const activeState = () => ({
+    focused: focused.id,
+    selected: tabs.filter((t) => t.getAttribute('aria-selected') === 'true').map((t) => t.id),
+    focusable: tabs.filter((t) => t.tabIndex === 0).map((t) => t.id),
+    unfocusable: tabs.filter((t) => t.tabIndex === -1).length,
+    shown: names.filter((n) => !controls[`pane-${n}`].hidden),
+  });
+  const press = (key, extra = {}) => {
+    let prevented = false;
+    focused.dispatch('keydown', { key, preventDefault: () => { prevented = true; }, ...extra });
+    return prevented;
+  };
+
+  assert.equal(press('ArrowRight'), true);
+  assert.deepEqual(activeState(), { focused: 'tab-look', selected: ['tab-look'], focusable: ['tab-look'], unfocusable: 3, shown: ['look'] });
+
+  assert.equal(press('End'), true);
+  assert.deepEqual(activeState(), { focused: 'tab-more', selected: ['tab-more'], focusable: ['tab-more'], unfocusable: 3, shown: ['more'] });
+
+  assert.equal(press('ArrowRight'), true);  // wraps from last to first
+  assert.deepEqual(activeState(), { focused: 'tab-watch', selected: ['tab-watch'], focusable: ['tab-watch'], unfocusable: 3, shown: ['watch'] });
+
+  assert.equal(press('ArrowLeft'), true);  // wraps from first to last
+  assert.deepEqual(activeState(), { focused: 'tab-more', selected: ['tab-more'], focusable: ['tab-more'], unfocusable: 3, shown: ['more'] });
+
+  assert.equal(press('ArrowLeft'), true);
+  assert.deepEqual(activeState(), { focused: 'tab-models', selected: ['tab-models'], focusable: ['tab-models'], unfocusable: 3, shown: ['models'] });
+
+  assert.equal(press('Home'), true);
+  assert.deepEqual(activeState(), { focused: 'tab-watch', selected: ['tab-watch'], focusable: ['tab-watch'], unfocusable: 3, shown: ['watch'] });
+
+  // Unrelated or modified shortcuts must pass through untouched
+  for (const [key, extra] of [['Tab', {}], ['Enter', {}], ['ArrowRight', { altKey: true }], ['End', { ctrlKey: true }]]) {
+    assert.equal(press(key, extra), false, key);
+    assert.equal(activeState().focused, 'tab-watch');
+  }
+
+  tabs[2].dispatch('click', {});
+  assert.deepEqual(activeState().selected, ['tab-models']);
+  assert.deepEqual(activeState().shown, ['models']);
+});
+
+test('popup.html: tabs follow tablist/tab/tabpanel ARIA wiring and icon buttons are named', () => {
+  const html = readFileSync(new URL('../popup.html', ROOT), 'utf8');
+  assert.match(html, /<nav\b[^>]*\brole="tablist"/);
+  for (const [name, active] of [['watch', true], ['look', false], ['models', false], ['more', false]]) {
+    const tabRe = new RegExp(`<button\\b[^>]*\\brole="tab"[^>]*\\bid="tab-${name}"[^>]*\\baria-controls="pane-${name}"[^>]*\\baria-selected="${active}"[^>]*\\btabindex="${active ? 0 : -1}"`);
+    const paneRe = new RegExp(`<section\\b[^>]*\\bid="pane-${name}"[^>]*\\brole="tabpanel"[^>]*\\baria-labelledby="tab-${name}"${active ? '(?![^>]*\\bhidden\\b)' : '[^>]*\\bhidden\\b'}`);
+    assert.match(html, tabRe, `tab-${name}`);
+    assert.match(html, paneRe, `pane-${name}`);
+  }
+  for (const [, attrs, text] of html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {
+    const plain = text.replace(/<[^>]+>/g, '').replace(/&#\d+;|&[a-z]+;/gi, '').trim();
+    if (!/\w/.test(plain)) assert.match(attrs, /\baria-label="[^"]+\w[^"]*"/, attrs);
+  }
+});
