@@ -3,11 +3,15 @@
   "scripts": {
     "test": "node --test tests/js/extension.test.mjs",
     "lint": "eslint extension/ tests/js/ tests/e2e/",
+    "lint:firefox": "node tests/js/lint-firefox.mjs",
+    "a11y": "node --test tests/e2e/popup.a11y.mjs",
     "e2e": "node --test tests/e2e/extension.e2e.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@eslint/js": "^10.0.1",
     "eslint": "^10.13.0",
-    "playwright": "^1.64.1"
+    "playwright": "^1.64.1",
+    "web-ext": "10.10.0"
   }
 }
