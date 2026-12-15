@@ -163,11 +163,19 @@ def _cleanup_partial(path) -> None:
 # ── Server health checks ──────────────────────────────────────────────────────
 
 
-def check_server(host: str, port: int, path: str = "/health") -> dict:
+def _bearer_headers(api_key: str = "") -> dict[str, str]:
+    headers = {"User-Agent": "Yume"}
+    key = re.sub(r"[\r\n]+", "", (api_key or "").strip())
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
+def check_server(host: str, port: int, path: str = "/health", api_key: str = "") -> dict:
     """Check if a server is responding."""
     try:
         url = f"http://{host}:{port}{path}"  # noqa: S5332 — local server health check, no TLS on loopback
-        req = urllib.request.Request(url, headers={"User-Agent": "Yume"})
+        req = urllib.request.Request(url, headers=_bearer_headers(api_key))
         with urllib.request.urlopen(req, timeout=3) as resp:  # nosec B310
             body = resp.read()
             try:
@@ -186,12 +194,12 @@ def check_server(host: str, port: int, path: str = "/health") -> dict:
         return {"up": False, "data": {}}
 
 
-def check_translation_server(host: str, port: int, backend_info: dict | None = None) -> dict:
+def check_translation_server(host: str, port: int, backend_info: dict | None = None, api_key: str = "") -> dict:
     """Check translation server health, falling back to raw socket."""
     bi = backend_info or {"hp": HEALTH_PATH_OPENAI}
     primary = bi.get("hp", HEALTH_PATH_OPENAI)
 
-    st = check_server(host, port, primary)
+    st = check_server(host, port, primary, *([api_key] if api_key else []))
     if st["up"]:
         return st
 
@@ -361,9 +369,11 @@ def discover_servers(cfg: dict, backend_info: dict) -> dict:
     bi = backend_info.get(bk, backend_info.get("custom", {"hp": HEALTH_PATH_OPENAI}))
     t_host = cfg.get("translation_host", "127.0.0.1")
     t_port = cfg.get("translation_port", DEFAULT_TRANSLATION_PORT)
-    ts = check_server(t_host, t_port, bi["hp"])
+    t_key = cfg.get("translation_api_key", "")
+    extra = (t_key,) if t_key else ()
+    ts = check_server(t_host, t_port, bi["hp"], *extra)
     if not ts["up"]:
-        ts = check_server(t_host, t_port, HEALTH_PATH_OPENAI)
+        ts = check_server(t_host, t_port, HEALTH_PATH_OPENAI, *extra)
     results["translation"] = ts["up"]
 
     if not results["translation"] and bk == "ollama":

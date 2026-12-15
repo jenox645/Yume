@@ -37,6 +37,7 @@ DEFAULT_CONFIG = {
     "translation_host": "127.0.0.1",
     "translation_port": DEFAULT_TRANSLATION_PORT,
     "translation_model": "",
+    "translation_api_key": "",
     "gguf_model_path": "",
     "youtube_auth_method": "cookies",
     "cookies_browser": "chrome",
@@ -117,7 +118,8 @@ def _checked(cfg: dict) -> dict:
         out[key] = DEFAULT_CONFIG[key] if good is None else good
         if good is None and (key, repr(cfg[key])) not in _warned:
             _warned.add((key, repr(cfg[key])))
-            bad.append(f"  !  Config: {key} = {cfg[key]!r} is not valid — using {DEFAULT_CONFIG[key]!r}")
+            shown = f"<{type(cfg[key]).__name__}>" if key == "translation_api_key" else repr(cfg[key])
+            bad.append(f"  !  Config: {key} = {shown} is not valid — using {DEFAULT_CONFIG[key]!r}")
     if bad:
         print("\n".join(bad))
         print(f"     Fix {'it' if len(bad) == 1 else 'them'} in Settings, or in {CONFIG_FILE}")

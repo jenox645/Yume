@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 
 from yume.constants import BACKEND_INFO, DEFAULT_OLLAMA_MODEL, GGUF_DIR, GiB, backend_info, use_backend
@@ -31,6 +32,45 @@ def _show_install_steps(cur: str, bi: dict) -> None:
     pause()
 
 
+def redact_api_key(key: str | None) -> str:
+    """Show only the last 4 characters of an API key (never the full key)."""
+    k = (key or "").strip()
+    if not k:
+        return ""
+    return "****" if len(k) <= 4 else f"****{k[-4:]}"
+
+
+def _menu_api_key(cfg: dict) -> None:
+    from config import save_config
+
+    header("Translation API Key")
+    current = cfg.get("translation_api_key", "")
+    masked = redact_api_key(current)
+    info("Sent as Authorization: Bearer <key> to your translation server (e.g. llama-server --api-key).")
+    info(f"Current: {C.CYAN + masked + C.RESET if masked else C.DIM + 'not set' + C.RESET}")
+    ch = ask_arrow(
+        "Options:",
+        [
+            ("Set API key", "Enter or replace the Bearer token"),
+            ("Clear API key", "Remove the saved key"),
+            ("Back", None),
+        ],
+        default=2 if masked else 0,
+    )
+    if ch == 0:
+        key = "".join(ask_input("API key", "").splitlines()).strip()
+        if key:
+            cfg["translation_api_key"] = key
+            save_config(cfg)
+            success(f"API key saved ({redact_api_key(key)})")
+        pause()
+    elif ch == 1:
+        cfg["translation_api_key"] = ""
+        save_config(cfg)
+        success("API key cleared.")
+        pause()
+
+
 def _menu_backend(cfg: dict) -> None:
     from config import DEFAULT_TRANSLATION_PORT
 
@@ -38,15 +78,19 @@ def _menu_backend(cfg: dict) -> None:
         header("Translation Backend")
         cur = cfg.get("translation_backend", "llamacpp")
         bi = backend_info(cur)
+        key = cfg.get("translation_api_key", "")
+        masked = redact_api_key(key)
         info(f"Current: {C.BOLD}{bi.get('name', cur)}{C.RESET}")
         info(
             f"Address: {C.CYAN}{cfg.get('translation_host', '127.0.0.1')}:"
             f"{cfg.get('translation_port', DEFAULT_TRANSLATION_PORT)}{C.RESET}"
         )
+        info(f"API key: {C.CYAN + masked + C.RESET if masked else C.DIM + 'not set' + C.RESET}")
         st = check_translation_server(
             cfg.get("translation_host", "127.0.0.1"),
             cfg.get("translation_port", DEFAULT_TRANSLATION_PORT),
             bi,
+            *([key] if key else []),
         )
         (success if st["up"] else warn)(f"Status: {'RUNNING' if st['up'] else 'Not running'}")
 
@@ -55,21 +99,24 @@ def _menu_backend(cfg: dict) -> None:
             [
                 ("Change backend", "Switch between llama.cpp/Ollama/LM Studio/WebUI/Custom"),
                 ("Change address", f"Currently {cfg.get('translation_host')}:{cfg.get('translation_port')}"),
+                ("API key", f"Currently {masked}" if masked else "Optional Bearer token (--api-key)"),
                 ("Install instructions", f"How to set up {bi.get('name', cur)}"),
                 ("Manage model", "Pull, change, browse, or download models"),
                 ("Back", None),
             ],
-            default=4,
+            default=5,
         )
-        if ch == -1 or ch == 4:
+        if ch == -1 or ch == 5:
             return
         elif ch == 0:
             _select_backend(cfg)
         elif ch == 1:
             _change_addr(cfg, "translation")
         elif ch == 2:
-            _show_install_steps(cur, bi)
+            _menu_api_key(cfg)
         elif ch == 3:
+            _show_install_steps(cur, bi)
+        elif ch == 4:
             _manage_model(cfg)
 
 
@@ -248,9 +295,15 @@ def _manage_model(cfg: dict) -> None:
         entries[ch][2](cfg, ggufs)
 
 
-def _ask_llm(url: str, model: str, text: str) -> str:
+def _post_test_chat(url: str, body: dict, headers: dict) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310
+        return json.loads(resp.read())
+
+
+def _ask_llm(url: str, model: str, text: str, api_key: str = "", backend: str = "") -> str:
     """One test sentence to the backend: the reply's text ("" when it has none)."""
-    body = {
+    body: dict = {
         "messages": [
             {"role": "system", "content": "You are a translation system. Output ONLY the English translation."},
             {"role": "user", "content": text},
@@ -261,15 +314,26 @@ def _ask_llm(url: str, model: str, text: str) -> str:
     }
     if model:
         body["model"] = model
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "Yume"},
-        method="POST",
-    )
+    if backend in ("llamacpp", "custom"):
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    headers = {"Content-Type": "application/json", "User-Agent": "Yume"}
+    clean_key = "".join((api_key or "").splitlines()).strip()
+    if clean_key:
+        headers["Authorization"] = f"Bearer {clean_key}"
     info("Waiting...")
-    with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310
-        result = json.loads(resp.read())
+    try:
+        result = _post_test_chat(url, body, headers)
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode("utf-8", "replace")
+        except Exception:
+            detail = ""
+        detail = detail or str(getattr(e, "reason", "") or "")
+        if e.code == 400 and "chat_template_kwargs" in body and "chat_template_kwargs" in detail.lower():
+            body.pop("chat_template_kwargs", None)
+            result = _post_test_chat(url, body, headers)
+        else:
+            raise
     if result.get("choices"):
         return result["choices"][0].get("message", {}).get("content", "")
     return result.get("message", {}).get("content", "")
@@ -283,15 +347,18 @@ def _test_translation(cfg: dict) -> None:
     h = cfg.get("translation_host", "127.0.0.1")
     p = cfg.get("translation_port", DEFAULT_TRANSLATION_PORT)
     m = cfg.get("translation_model", "")
+    key = "".join((cfg.get("translation_api_key", "") or "").splitlines()).strip()
     bi = backend_info(bk)
 
     info(f"Backend: {bi.get('name', bk)} ({h}:{p})")
     if m:
         info(f"Model: {m}")
+    if key:
+        info(f"API key: {redact_api_key(key)}")
     print()
 
     info("Checking server connectivity...")
-    st = check_translation_server(h, p, bi)
+    st = check_translation_server(h, p, bi, *([key] if key else []))
     if not st["up"]:
         error(f"Server not reachable at {h}:{p}")
         if bk == "llamacpp":
@@ -307,7 +374,7 @@ def _test_translation(cfg: dict) -> None:
     url = f"http://{h}:{p}{bi.get('ap', '/v1/chat/completions')}"  # noqa: S5332 — local LLM backend
     try:
         # llama-cpp-python serves one model; every other backend needs the name
-        tr = _ask_llm(url, "" if bk == "llamacpp" else m, txt)
+        tr = _ask_llm(url, "" if bk == "llamacpp" else m, txt, api_key=key, backend=bk)
         if tr:
             print()
             success(f"Translation: {C.BOLD}{tr.strip()}{C.RESET}")
@@ -316,5 +383,6 @@ def _test_translation(cfg: dict) -> None:
         else:
             warn("Got response but no translation text")
     except Exception as e:
-        error(f"Failed: {e}")
+        msg = str(e).replace(key, "[REDACTED]") if key else str(e)
+        error(f"Failed: {msg}")
     pause()

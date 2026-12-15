@@ -422,7 +422,10 @@ def whisper_notice(cfg: dict) -> str:
 def translation_up(cfg: dict, backend: dict) -> bool:
     from yume.network import check_translation_server
 
-    return check_translation_server(cfg["translation_host"], cfg["translation_port"], backend)["up"]
+    key = cfg.get("translation_api_key", "")
+    return check_translation_server(cfg["translation_host"], cfg["translation_port"], backend, *([key] if key else []))[
+        "up"
+    ]
 
 
 # ── Starting the servers ──────────────────────────────────────────────────────
