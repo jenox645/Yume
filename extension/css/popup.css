@@ -12,10 +12,10 @@
   --band: #E0D8C8;
   --ink: #1E3F8A;
   --sub: #4F5A6B;
-  --seal: #B7282E;
+  --seal: #B0252B;
   --on-seal: #FFFFFF;
   --mark: #DDD8D2;
-  --line: #7E8596;
+  --line: #6E7587;
   --good: #1F6B3A;
   --bad: #A3161C;
   --shell-h: 590px;
@@ -25,7 +25,7 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
     --paper: #1A1F2E; --band: #232938; --ink: #DCD7BA; --sub: #A7B0C0;
-    --seal: #E46876; --on-seal: #1A1F2E; --mark: #272D3F; --line: #6B7388;
+    --seal: #EA7280; --on-seal: #1A1F2E; --mark: #272D3F; --line: #757E94;
     --good: #8FCB9B; --bad: #F08F9B;
   }
 }
@@ -33,7 +33,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --paper: #1A1F2E; --band: #232938; --ink: #DCD7BA; --sub: #A7B0C0;
-  --seal: #E46876; --on-seal: #1A1F2E; --mark: #272D3F; --line: #6B7388;
+  --seal: #EA7280; --on-seal: #1A1F2E; --mark: #272D3F; --line: #757E94;
   --good: #8FCB9B; --bad: #F08F9B;
 }
 
@@ -49,6 +49,7 @@ body {
 }
 
 button, select, input { font: inherit; color: inherit; }
+:focus:not(:focus-visible) { outline: 0; }
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 
 .yume-shell { position: relative; height: var(--shell-h); display: flex; flex-direction: column; overflow: hidden; }
@@ -86,7 +87,7 @@ button, select, input { font: inherit; color: inherit; }
 @keyframes yume-pane { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: none; } }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 
 /* Panes: the fixed shell keeps the tabs on screen, whatever a pane holds */
@@ -118,6 +119,8 @@ button, select, input { font: inherit; color: inherit; }
 
 .yume-main.active { background: var(--seal); color: var(--on-seal); animation: yume-stamp .14s ease-out; }
 .yume-main:hover { box-shadow: inset 0 0 0 100px rgba(128, 128, 128, .14); }
+.yume-main:focus-visible { outline-offset: -6px; }
+.yume-main.active:focus-visible { outline-color: var(--on-seal); }
 .yume-main:disabled { cursor: progress; }
 
 .yume-langs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -155,6 +158,7 @@ button, select, input { font: inherit; color: inherit; }
 .toggle-slider[data-mark]::before { content: attr(data-mark); }
 .yume-toggle input:checked + .toggle-slider { background: var(--seal); animation: yume-stamp .14s ease-out; }
 .yume-toggle input:checked + .toggle-slider::before { visibility: visible; }
+.yume-toggle input:focus-visible { outline: 0; }
 .yume-toggle input:focus-visible + .toggle-slider { outline: 3px solid var(--ink); outline-offset: 2px; }
 
 .yume-select, .yume-input {
@@ -167,7 +171,8 @@ button, select, input { font: inherit; color: inherit; }
 .yume-select { max-width: 200px; }
 .yume-input { width: 76px; }
 .yume-input.wide { width: 180px; }
-.yume-select:hover, .yume-input:hover { border-color: var(--ink); }
+.yume-input::placeholder { color: var(--sub); opacity: 1; }
+.yume-select:hover, .yume-input:hover, .yume-select:focus-visible, .yume-input:focus-visible { border-color: var(--ink); }
 .yume-range { width: 130px; height: 28px; accent-color: var(--seal); }
 .yume-color { width: 44px; height: 40px; padding: 2px; border: 2px solid var(--line); background: none; cursor: pointer; }
 
@@ -216,6 +221,8 @@ button, select, input { font: inherit; color: inherit; }
 .blacklist-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; border-bottom: 1px solid var(--band); }
 .blacklist-text { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
 .blacklist-remove { min-width: 36px; min-height: 36px; background: none; border: 0; color: var(--bad); cursor: pointer; }
+.section-label:focus-visible, .blacklist-remove:focus-visible { outline-offset: -3px; }
+.blacklist-item .yume-button:focus-visible { outline-offset: -6px; }
 .blacklist-empty { font-size: 14px; color: var(--sub); }
 .diag-panel { font-size: 13px; }
 .diag-status { font-weight: 700; }
@@ -246,7 +253,7 @@ button, select, input { font: inherit; color: inherit; }
 }
 .yume-tabs button:hover { box-shadow: inset 0 0 0 100px rgba(128, 128, 128, .12); }
 .yume-tabs button[aria-selected="true"] { border-top-color: var(--seal); }
-.yume-tabs button:focus-visible { outline-offset: -4px; }
+.yume-tabs button:focus-visible { outline-offset: -6px; }
 
 .yume-toast {
   position: fixed;

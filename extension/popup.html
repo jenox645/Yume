@@ -70,19 +70,19 @@
         <div class="yume-show" role="group" aria-label="Lines to show">
           <div class="setting-card">
             <div class="setting-row">
-              <label class="yume-toggle"><input type="checkbox" id="showOriginal" checked aria-label="Show original text"><span class="toggle-slider" data-mark="原"></span></label>
+              <label class="yume-toggle"><input type="checkbox" id="showOriginal" checked aria-label="Show original text"><span class="toggle-slider" data-mark="原" aria-hidden="true"></span></label>
               <span class="setting-label">Original text</span>
             </div>
           </div>
           <div class="setting-card">
             <div class="setting-row">
-              <label class="yume-toggle"><input type="checkbox" id="showRomaji" aria-label="Show romanization"><span class="toggle-slider" data-mark="読"></span></label>
+              <label class="yume-toggle"><input type="checkbox" id="showRomaji" aria-label="Show romanization"><span class="toggle-slider" data-mark="読" aria-hidden="true"></span></label>
               <span class="setting-label" id="romajiLabel">Reading <span class="setting-hint" id="romajiHint">(Romaji)</span></span>
             </div>
           </div>
           <div class="setting-card">
             <div class="setting-row">
-              <label class="yume-toggle"><input type="checkbox" id="showEnglish" checked aria-label="Show translation"><span class="toggle-slider" data-mark="訳"></span></label>
+              <label class="yume-toggle"><input type="checkbox" id="showEnglish" checked aria-label="Show translation"><span class="toggle-slider" data-mark="訳" aria-hidden="true"></span></label>
               <span class="setting-label">Translation</span>
             </div>
           </div>
@@ -112,13 +112,13 @@
         <div class="setting-card">
           <div class="setting-row">
             <span class="setting-label">Progress counter</span>
-            <label class="yume-toggle"><input type="checkbox" id="showChunkCounter" checked aria-label="Show chunk counter"><span class="toggle-slider"></span></label>
+            <label class="yume-toggle"><input type="checkbox" id="showChunkCounter" checked aria-label="Show chunk counter"><span class="toggle-slider" aria-hidden="true"></span></label>
           </div>
         </div>
         <div class="setting-card">
           <div class="setting-row">
             <span class="setting-label">Confidence indicator</span>
-            <label class="yume-toggle"><input type="checkbox" id="showConfidence" aria-label="Show confidence score"><span class="toggle-slider"></span></label>
+            <label class="yume-toggle"><input type="checkbox" id="showConfidence" aria-label="Show confidence score"><span class="toggle-slider" aria-hidden="true"></span></label>
           </div>
           <div class="setting-hint">Fades translation when Whisper is less certain</div>
         </div>
@@ -147,7 +147,7 @@
         <div class="setting-card">
           <div class="setting-row">
             <span class="setting-label">Shadow</span>
-            <label class="yume-toggle"><input type="checkbox" id="windowShadow" checked aria-label="Window shadow"><span class="toggle-slider"></span></label>
+            <label class="yume-toggle"><input type="checkbox" id="windowShadow" checked aria-label="Window shadow"><span class="toggle-slider" aria-hidden="true"></span></label>
           </div>
         </div>
 
@@ -155,7 +155,7 @@
         <div class="setting-card">
           <div class="setting-row">
             <span class="setting-label">Glass Effect</span>
-            <label class="yume-toggle"><input type="checkbox" id="glassEnabled" aria-label="Toggle glass transparency effect on subtitle window"><span class="toggle-slider"></span></label>
+            <label class="yume-toggle"><input type="checkbox" id="glassEnabled" aria-label="Toggle glass transparency effect on subtitle window"><span class="toggle-slider" aria-hidden="true"></span></label>
           </div>
           <div class="setting-hint">Transparent blur behind subtitles (like frosted glass)</div>
         </div>
@@ -402,7 +402,7 @@
             <span class="setting-label">Blacklist</span>
             <div style="display:flex;align-items:center;gap:8px">
               <span id="blacklistCount" class="setting-hint">0 items</span>
-              <button type="button" id="toggleBlacklistView" class="yume-button-mini" title="Show/Hide list" aria-label="Show the blacklist" aria-expanded="false" aria-controls="blacklistContainer">&#9660;</button>
+              <button type="button" id="toggleBlacklistView" class="yume-button-mini" title="Show the blacklist" aria-label="Show the blacklist" aria-expanded="false" aria-controls="blacklistContainer">&#9660;</button>
             </div>
           </div>
         </div>
@@ -460,7 +460,7 @@
     </main>
 
     <nav class="yume-tabs" role="tablist" aria-label="Yume">
-      <button type="button" role="tab" id="tab-watch" data-pane="pane-watch" aria-controls="pane-watch" aria-selected="true">Watch</button>
+      <button type="button" role="tab" id="tab-watch" data-pane="pane-watch" aria-controls="pane-watch" aria-selected="true" tabindex="0">Watch</button>
       <button type="button" role="tab" id="tab-look" data-pane="pane-look" aria-controls="pane-look" aria-selected="false" tabindex="-1">Look</button>
       <button type="button" role="tab" id="tab-models" data-pane="pane-models" aria-controls="pane-models" aria-selected="false" tabindex="-1">Models</button>
       <button type="button" role="tab" id="tab-more" data-pane="pane-more" aria-controls="pane-more" aria-selected="false" tabindex="-1">More</button>
