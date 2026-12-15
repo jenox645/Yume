@@ -89,11 +89,12 @@ class Job:
         self.last_poll = time.time()
         self.left = False  # the viewer moved on: no more GPU work for this job
         self.events = collections.deque(maxlen=60)
-        self.notice = ""  # shown in the overlay: the video sounds like another language
+        self.notice = ""  # shown in the overlay: wrong language picked or translator down
         self.lang_checks = 0 if self.language else LANG_CHECKS  # nothing to check on auto-detect
         self.lang_misses = collections.Counter()
         self.context = []  # recent (source, translation) pairs for the LLM
         self.llm_backoff_until = 0.0
+        self.llm_failures = 0
         self.lock = threading.RLock()
 
     # ── helpers (call with self.lock held) ──────────────────────────────────
@@ -179,7 +180,8 @@ class Job:
         self.lang_checks += 1
         if heard == self.language:
             self.lang_checks = LANG_CHECKS
-            self.notice = ""
+            if self.notice.startswith("This video sounds like"):
+                self.notice = ""
             return
         self.lang_misses[heard] += 1
         if self.lang_misses[heard] >= LANG_MISSES and not self.notice:

@@ -273,7 +273,7 @@ class SubtitleWindow {
         // Re-render the CURRENTLY displayed cue so show/hide toggles (original,
         // romaji, english), RTL, and confidence apply live to the line already on
         // screen — not only to the next cue.
-        if (this.isPlaying && (this.currentOriginal || this.currentEnglish)) {
+        if (this.isPlaying && (this.currentOriginal || this.currentEnglish || this.currentRomaji)) {
           this.updateSubtitle(this.currentOriginal, this.currentEnglish,
                               this.currentRomaji, this.currentConfidence);
         }
@@ -370,17 +370,20 @@ class SubtitleWindow {
       [q('.subtitle-english'), english, s.showEnglish !== false, s.targetLanguage === 'Arabic'],
       [q('.subtitle-romaji'), romaji, s.showRomaji === true, null],
     ];
+    const hasVisibleLine = lines.some(([, text, shown]) => Boolean(text) && shown);
     const statusEl = q('.subtitle-status');
     const statusVisible = Boolean(statusEl?.textContent) && statusEl.style.display !== 'none';
-    if (this.element.dataset) this.element.dataset.empty = String(!original && !english && !statusVisible);
-    if (!original && !english) {
+    if (this.element.dataset) this.element.dataset.empty = String(!hasVisibleLine && !statusVisible);
+    if (!hasVisibleLine) {
       for (const [el] of lines) if (el) { el.textContent = ''; el.style.display = 'none'; }
       this.isPlaying = false;
       this.currentOriginal = ''; this.currentEnglish = ''; this.currentRomaji = '';
       return;
     }
 
-    const newLine = (original || '') !== this.currentOriginal || (english || '') !== this.currentEnglish;
+    const newLine = (original || '') !== this.currentOriginal
+      || (english || '') !== this.currentEnglish
+      || (s.showRomaji === true && (romaji || '') !== this.currentRomaji);
     const sing = newLine || this._singDrifted(timing);
     if (newLine) this._animateLine(q('.subtitle-content'));
     this.isPlaying = true;
@@ -514,6 +517,7 @@ class SubtitleWindow {
     if (!this.isPlaying && !this.hadLine) {
       const statusEl = this.element.querySelector('.subtitle-status');
       if (statusEl) { statusEl.textContent = 'Ready \u2713'; statusEl.style.display = 'block'; statusEl.className = 'subtitle-status status-success'; }
+      if (this.element.dataset) this.element.dataset.empty = 'false';
     }
   }
 

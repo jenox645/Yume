@@ -10,10 +10,20 @@
   const state = {
     active: false,
     starting: false,
+    error: '',
     video: null,
     session: null,
     window: null,
   };
+
+  function reportState() {
+    try {
+      chrome.runtime.sendMessage?.(
+        { type: 'SUBTITLE_STATE', active: state.active, error: state.error },
+        () => { void chrome.runtime.lastError; },
+      );
+    } catch (_e) { /* extension reloaded */ }
+  }
 
   // ── video detection ──────────────────────────────────────────────────────
 
@@ -75,6 +85,7 @@
     const seq = ++startSeq;
     stale = () => seq !== startSeq;
     state.active = true;  // a toggle during the wait below means "stop"
+    state.error = '';
     let video = (state.video && document.contains(state.video)) ? state.video : await waitForVideo(ENABLE_WAIT_TRIES);
     if (!video && patient && seq === startSeq && videoPage()) {
       if (state.window) state.window.updateStatus(PRESS_PLAY_STATUS, 'loading');
@@ -96,22 +107,29 @@
     const done = session.start(video).catch((e) => {
       session.stop();  // releases its storage listener
       if (state.session !== session) return;  // stopped or restarted meanwhile
-      if (state.window) state.window.showError(e.message);
       state.active = false;
+      state.error = e.message;
+      if (state.window) state.window.showError(e.message);
+      reportState();
     }).finally(() => {
       if (state.session === session) state.starting = false;
     });
+    if (session.checking) await Promise.race([done, session.checking]);
     return { done };
   }
 
   function stop() {
+    const hadState = state.active || Boolean(state.window) || Boolean(state.error);
     startSeq++;  // a start() still waiting for the video must not resume
     if (state.session) state.session.stop();
     state.session = null;
     state.active = false;
+    state.starting = false;
+    state.error = '';
     // Null BEFORE close(): close() dispatches 'subtitle-window-closed', whose
     // handler calls stop() again — re-entering close() would recurse forever.
     if (state.window) { const w = state.window; state.window = null; w.close(); }
+    if (hadState) reportState();
   }
 
   async function restart(reason) {
@@ -124,8 +142,10 @@
     }
     state.video = null;
     try { await start({ patient: true }); } catch (e) {
-      if (state.window) state.window.showError(e.message);
       state.active = false;
+      state.error = e.message;
+      if (state.window) state.window.showError(e.message);
+      reportState();
     }
   }
 
@@ -192,9 +212,11 @@
   window.addEventListener('video-playing', toWindow((w, d) => w.setPlaying(d.playing)));
   window.addEventListener('display-error', toWindow((w, d) => w.showError(d.message)));
   // The session is over: Enable must start a new one, not stop this one first
-  window.addEventListener('display-error', () => {
+  window.addEventListener('display-error', (e) => {
     if (state.session) state.session.stop();
     state.active = false;
+    state.error = e.detail?.message || '';
+    reportState();
   });
   window.addEventListener('display-status', toWindow((w, d) => w.updateStatus(d.message, d.type)));
   window.addEventListener('display-notice', toWindow((w, d) => w.showNotice(d.message)));
@@ -231,12 +253,15 @@
         sendResponse({ success: true, active: false });
         return false;
       }
-      start().then(() => sendResponse({ success: true, active: state.active }),
-        (e) => sendResponse({ success: false, error: e.message }));
+      start().then(() => sendResponse(
+        state.active || !state.error
+          ? { success: true, active: state.active }
+          : { success: false, error: state.error },
+      ), (e) => sendResponse({ success: false, error: e.message }));
       return true;
     },
     GET_STATUS(_message, sendResponse) {
-      sendResponse({ success: true, active: state.active, hasVideo: !!findVideo() });
+      sendResponse({ success: true, active: state.active, hasVideo: !!findVideo(), error: state.error });
       return false;
     },
     GET_DIAGNOSTICS(_message, sendResponse) {
