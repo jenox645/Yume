@@ -42,6 +42,8 @@ PROFILES = {  # name: (GGUF, how lines reach it)
     "hy18line": (MODELS / "Hy-MT2-1.8B-Q4_K_M.gguf", "line"),
     "hy7prod": (MODELS / "Hy-MT2-7B-Q4_K_M.gguf", "yume"),  # Translator's own route for this model name
     "hy18prod": (MODELS / "Hy-MT2-1.8B-Q4_K_M.gguf", "yume"),
+    "hy3_7prod": (MODELS / "Hy-MT3-7B-Q4_K_M.gguf", "yume"),
+    "hy3_18prod": (MODELS / "Hy-MT3-1.8B-Q4_K_M.gguf", "yume"),
 }
 DELIMITER = "<|>"
 UNTRUSTED = {"XXJoJ8lugRY", "1Vijv1yhrY0", "rLbFE5qO95k", "f8wKGwwz0fM", "if3sdCLhS1A", "GpQ222I1ULc"}  # see RESULTS.md
