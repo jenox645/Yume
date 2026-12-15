@@ -42,7 +42,9 @@ class SubtitleSession {
     this.current = null;        // cue on screen
     this.generation = 0;        // bumped on stop: stale async work checks it
     this.timingOffset = 0;      // seconds (+ = later)
+    this.settings = {};
     this.params = null;
+    this.checking = null;       // settles once the initial server check moves past immediate errors
     this._pollTimer = null;
     this._readySignaled = false;
     this._unreachable = 0;  // consecutive polls that got no answer
@@ -58,6 +60,7 @@ class SubtitleSession {
     this._onStorage = (changes) => {
       if (changes.settings) {
         const s = changes.settings.newValue || {};
+        this.settings = s;
         this.timingOffset = (s.timingOffset || 0) / 10;  // stored as tenths of a second
         this._render(true);
       }
@@ -69,6 +72,8 @@ class SubtitleSession {
   async start(video) {
     const gen = ++this.generation;
     const aborted = () => gen !== this.generation;
+    let checked;
+    this.checking = new Promise((resolve) => { checked = resolve; });
     this.video = video;
     this.active = true;
     this._readySignaled = false;
@@ -78,10 +83,11 @@ class SubtitleSession {
     // Stopped meanwhile: stop() already ran its removeListener, so adding it
     // now would leave it registered for good
     if (aborted()) return false;
+    this.settings = settings;
     this.timingOffset = (settings.timingOffset || 0) / 10;
     chrome.storage.onChanged.addListener(this._onStorage);
 
-    await this._waitForServer(aborted);
+    await this._waitForServer(aborted, checked);
     if (aborted()) return false;
 
     this.videoId = SubtitleSession.videoId(video);
@@ -168,13 +174,14 @@ class SubtitleSession {
 
   // Wait until the server is ready. When it is not running at all, start it
   // through the native helper (one-click start) and wait for it to come up.
-  async _waitForServer(aborted) {
+  async _waitForServer(aborted, checked = () => {}) {
     this._status('Checking server...', 'loading');
     const wait = { since: Date.now(), started: false };  // started: we asked the helper to start Yume
     while (!aborted()) {
       const r = await SubtitleSession.api({ path: '/health', timeout: 5000 });
       if (r.ok && r.data?.status === 'ready') return;
       if (!await this._waitStep(r, wait, aborted)) return;
+      checked();  // loading or booting via one-click start: don't hold up the popup
       await new Promise((res) => setTimeout(res, 2000));
     }
   }
@@ -300,8 +307,11 @@ class SubtitleSession {
     this._reportProgress(snap.status, p);
     if (!this.cues.length) {
       const [msg, type] = SubtitleSession.waitingMessage(snap.status, p);
-      if (msg) this._status(msg, type);
-    } else if (!changed && !this.current) {
+      if (msg) {
+        this._waitingStatus = msg;
+        this._status(msg, type);
+      }
+    } else if (!changed && (!this.current || this._waitingStatus)) {
       this._render();
     }
   }
@@ -334,11 +344,33 @@ class SubtitleSession {
 
   _cuesChanged() {
     this.cues = [...this.segments.values()].sort((a, b) => a.start - b.start);
-    if (!this._readySignaled && this.cues.length) {
-      this._readySignaled = true;
-      window.dispatchEvent(new CustomEvent('prefetch-ready'));
-    }
+    const readyNow = !this._readySignaled && this.cues.some((c) => this._hasVisibleText(c));
+    if (readyNow) this._readySignaled = true;
     this._render(true);
+    if (readyNow) window.dispatchEvent(new CustomEvent('prefetch-ready'));
+  }
+
+  _hasVisibleText(cue) {
+    if (!cue) return false;
+    const s = this.settings;
+    return (s.showOriginal !== false && Boolean(cue.text))
+      || (s.showEnglish !== false && Boolean(cue.translation))
+      || (s.showRomaji === true && Boolean(cue.romaji));
+  }
+
+  _awaitingLlm(cue = null) {
+    if (this.status === 'done' || this.status === 'error') return false;
+    const s = this.settings;
+    const needTr = s.showEnglish !== false && (!cue || !cue.translation);
+    const needRoma = s.showRomaji === true && (!cue || !cue.romaji);
+    return needTr || needRoma;
+  }
+
+  _waitingAt(t, show) {
+    if (show) return !this._hasVisibleText(show) && this._awaitingLlm(show) ? 'Translating...' : '';
+    const uncovered = this._uncoveredMessage(t);
+    if (uncovered) return uncovered;
+    return !this._readySignaled && this.cues.length && this._awaitingLlm() ? 'Translating...' : '';
   }
 
   // What the window says while there is no line yet: [message, type]
@@ -392,7 +424,8 @@ class SubtitleSession {
     // so the lookup happens 1 s back in the track
     const t = this.video.currentTime - this.timingOffset;
     const show = this._cueToShow(t);
-    const waiting = show ? '' : this._uncoveredMessage(t);
+    const visible = this._hasVisibleText(show);
+    const waiting = this._waitingAt(t, show);
     if (!force && show === this.current && waiting === this._waitingStatus) return;
     const prevWaiting = this._waitingStatus;
     this.current = show;
@@ -411,7 +444,7 @@ class SubtitleSession {
         : { original: '', english: '', romaji: '' },
     }));
     if (waiting) this._status(waiting, 'loading');
-    else if (prevWaiting && !show) this._status('', 'info');
+    else if (prevWaiting && !visible) this._status('', 'info');
   }
 
   _cueToShow(t) {

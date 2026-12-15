@@ -141,6 +141,20 @@ class _FlakyModel(_FakeModel):
         return super().transcribe(audio, **kw)
 
 
+class _FlakyTranslator(_FakeTranslator):
+    """Fails every call with `error` until `error` is cleared."""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def translate_batch(self, texts, src, tgt, title="", context=None, readings=None):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return [f"EN({t})" for t in texts]
+
+
 def _switch(body):
     """POST /model/switch → (status code, json), past the token check. Works
     with real Flask and with the stub server_stubs installs."""

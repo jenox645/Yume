@@ -38,6 +38,7 @@ MAX_JOBS = 4  # audio is held in memory (~4 MB/min); bound how many tracks
 PREVIEW_FIRST_S = 15  # vocal separation waits this long for a stream preview in flight
 MAX_TRANSLATE_TRIES = 3
 READING_LANGS = {"ja", "zh", "ko"}  # romanization sent with each line to translate
+LLM_NOTICE = "Translator is not responding — showing the original text only. Check Models in the Yume popup."
 
 
 class JobManager:
@@ -586,6 +587,7 @@ class JobManager:
     def _llm_failed(job, kind, batch, e):
         outage = JobManager._llm_outage(e)
         with job.lock:
+            job.llm_failures += 1
             # Server down: wait for it, don't burn the lines' retries
             job.llm_backoff_until = time.time() + (outage or 10)
             what = "Translation server error" if isinstance(e, TranslationError) else "Translation failed"
@@ -596,11 +598,17 @@ class JobManager:
                     # Give up on this line: show the original only
                     s["translation" if kind == "translate" else "romaji"] = ""
                     job._touch(s)
+            if outage == 30 or job.llm_failures >= 2:
+                job.notice = LLM_NOTICE
             job._update_status()
 
     def _llm_done(self, job, kind, batch, results):
         store = _state.store
         with job.lock:
+            if any(results):
+                job.llm_failures = 0
+                if job.notice == LLM_NOTICE:
+                    job.notice = ""
             for s, r in zip(batch, results):
                 if kind == "translate":
                     s["translation"] = r

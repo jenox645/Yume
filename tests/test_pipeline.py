@@ -35,6 +35,7 @@ from pipeline_fakes import (
     TAIL_LEFT,
     TAIL_RIGHT,
     _FlakyModel,
+    _FlakyTranslator,
     _llm_job,
     _picker,
     _raw,
@@ -962,3 +963,54 @@ def test_a_translator_that_is_coming_back_costs_a_line_no_retry(message, tries):
     line = {"tries": 0, "translation": None}
     _jobs.JobManager._llm_failed(job, "translate", [line], _translate.TranslationError(message))
     assert line["tries"] == tries and job.llm_backoff_until > 0
+
+
+def test_unreachable_or_failing_translator_sets_a_notice_and_clears_it_on_recovery(pipeline):
+    flaky = _FlakyTranslator(_translate.TranslationError("translation server unreachable: refused"))
+    pipeline.jobs.translator = flaky
+    job = pipeline.jobs.create({**PARAMS, "video_id": "llm-down"})
+
+    # Wait until the LLM worker hits the unreachable translator and posts the notice
+    deadline = time.time() + 20
+    snap = {}
+    while time.time() < deadline:
+        pipeline.jobs.poll(job, 0)
+        snap = job.snapshot(0)
+        if snap.get("notice"):
+            break
+        time.sleep(0.05)
+    assert snap["notice"] == _jobs.LLM_NOTICE
+    assert flaky.calls >= 1
+
+    # Translator comes back: notice clears and all lines finish translating
+    flaky.error = None
+    with job.lock:
+        job.llm_backoff_until = 0
+    done = _run(pipeline.jobs, job)
+    assert done["status"] == "done"
+    assert done["notice"] == ""
+    assert done["progress"]["translated"] == done["progress"]["lines"] > 0
+
+
+def test_repeated_llm_errors_surface_notice_without_clobbering_language_notice(pipeline):
+    job = _llm_job({"target": "English"}, [(0.0, None, "r"), (5.0, None, "r")])
+    batch = list(job.segments.values())
+    for s in batch:
+        s["tries"] = 0
+
+    # One transient non-outage error retries quietly; repeated failure tells the viewer
+    _jobs.JobManager._llm_failed(job, "translate", batch, _translate.TranslationError("HTTP 500: broke"))
+    assert job.notice == ""
+    _jobs.JobManager._llm_failed(job, "translate", batch, _translate.TranslationError("HTTP 500: broke"))
+    assert job.notice == _jobs.LLM_NOTICE
+
+    # A batch of untranslatable symbols ("♪" -> [""]) where the LLM wasn't called keeps the notice
+    pipeline.jobs._llm_done(job, "translate", [batch[0]], [""])
+    assert job.notice == _jobs.LLM_NOTICE
+
+    # A real translated batch clears the translator notice, but never a wrong-language notice
+    pipeline.jobs._llm_done(job, "translate", [batch[1]], ["Hello"])
+    assert job.notice == ""
+    job.notice = "This video sounds like English, but Yume is set to Japanese."
+    pipeline.jobs._llm_done(job, "translate", [batch[1]], ["Hello"])
+    assert "sounds like English" in job.notice

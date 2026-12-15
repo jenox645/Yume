@@ -402,29 +402,61 @@ function requestSiteAccess() {
   });
 }
 
+let _watchedTabId = null;
+let _remoteStateSeq = 0;
+
+function applyTabSubtitleState(active, error = '') {
+  _remoteStateSeq++;
+  updateToggleButton(Boolean(active));
+  if (!active && error) flash(document.getElementById('statusMessage'), error, 'error', 0);
+}
+
+// Keep an open popup truthful if a background start or active session fails
+chrome.runtime.onMessage?.addListener((message, sender) => {
+  if (message?.type !== 'SUBTITLE_STATE') return false;
+  const fromTab = sender?.tab?.id;
+  if (!fromTab) return false;
+  if (_watchedTabId !== null) {
+    if (fromTab === _watchedTabId) applyTabSubtitleState(message.active, message.error);
+    return false;
+  }
+  activeTab().then((tab) => {
+    if (tab?.id === fromTab) {
+      _watchedTabId = tab.id;
+      applyTabSubtitleState(message.active, message.error);
+    }
+  });
+  return false;
+});
+
 async function toggleSubtitles() {
   const button = document.getElementById('toggleSubtitles');
   const statusMsg = document.getElementById('statusMessage');
   button.disabled = true;
   showYumeState('busy');
   flash(statusMsg, 'Working...', '', 0);
+  let response;
   try {
     const tab = await activeTab();
     if (!tab) throw new Error('No active tab found');
+    _watchedTabId = tab.id;
     if (!_isScriptablePage(tab.url)) {
       throw new Error("Yume can't run on this page — open a video page (like YouTube) and try again.");
     }
-    let response;
+    const seqBefore = _remoteStateSeq;
     try {
       response = await chrome.tabs.sendMessage(tab.id, { action: 'TOGGLE_SUBTITLES' });
     } catch (e) {
       throw new Error(tabError(e), { cause: e });
     }
     if (!response?.success) throw new Error(response?.error || 'Toggle failed');
-    updateToggleButton(response.active);
-    flash(statusMsg, response.active ? 'Starting — progress shows in the subtitle window' : 'Subtitles disabled', response.active ? '' : 'success', 3000);
+    if (_remoteStateSeq === seqBefore) {
+      updateToggleButton(response.active);
+      flash(statusMsg, response.active ? 'Starting — progress shows in the subtitle window' : 'Subtitles disabled', response.active ? '' : 'success', 3000);
+    }
   } catch (error) {
-    showYumeState(button.classList.contains('active') ? 'awake' : 'asleep');
+    if (response && !response.success) updateToggleButton(false);
+    else showYumeState(button.classList.contains('active') ? 'awake' : 'asleep');
     flash(statusMsg, error.message, 'error', 0);
   } finally { button.disabled = false; }
 }
@@ -441,6 +473,7 @@ async function checkSubtitleStatus() {
   const statusMsg = document.getElementById('statusMessage');
   const tab = await activeTab();
   if (!tab) return;
+  _watchedTabId = tab.id;
   if (!_isScriptablePage(tab.url)) {
     flash(statusMsg, "Yume can't run on this page — open a video page (like YouTube).", '', 0);
     return;
@@ -461,7 +494,8 @@ async function checkSubtitleStatus() {
   }
   if (response?.success) {
     updateToggleButton(response.active);
-    if (!response.active && response.hasVideo === false) flash(statusMsg, 'No video detected on this page yet.', '', 0);
+    if (!response.active && response.error) flash(statusMsg, response.error, 'error', 0);
+    else if (!response.active && response.hasVideo === false) flash(statusMsg, 'No video detected on this page yet.', '', 0);
   }
 }
 

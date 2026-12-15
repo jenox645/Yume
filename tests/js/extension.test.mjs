@@ -487,14 +487,14 @@ test('after a navigation to a page without a video, Yume still says so', async (
 // ── popup.js ───────────────────────────────────────────────────────────────
 
 // The popup's settings form against fake controls (ids, min/max as in popup.html)
-function loadPopup() {
+function loadPopup({ onMessage = listener } = {}) {
   const controls = {};
   const control = (id, init = {}) => (controls[id] ??= { value: '', checked: false, min: '', max: '', style: {}, ...init });
   let stored = {};
   const ctx = vm.createContext({
     console: { log: noop, warn: noop, error: noop },
     chrome: {
-      runtime: { sendMessage: noop, getManifest: () => ({ version: '0' }) },
+      runtime: { sendMessage: noop, onMessage, getManifest: () => ({ version: '0' }) },
       storage: { local: { get: async () => ({ settings: stored }), set: async (o) => { stored = o.settings; } } },
     },
     document: { addEventListener: noop, getElementById: (id) => control(id), querySelectorAll: () => [] },
@@ -989,4 +989,200 @@ test('popup: offline hints name Turn subtitles on and never ask for a missing Re
     assert.match(hint, /Turn subtitles on/);
     assert.doesNotMatch(hint, /\bEnable\b|\bRefresh\b/);
   }
+});
+
+// Wire popup.js, content.js and session.js together on one tab to verify they never disagree.
+function wiredTabAndPopup(backendReply, { manualTimers = false } = {}) {
+  const tabListeners = [];
+  const runtimeListeners = [];
+  const windowErrors = [];
+  const timers = [];
+  let now = 0;
+  const video = {
+    readyState: 4, currentTime: 0, duration: 60,
+    getBoundingClientRect: () => ({ width: 640, height: 360 }),
+    addEventListener: noop, removeEventListener: noop,
+  };
+  const sendRuntimeFromTab = (msg, cb) => {
+    for (const fn of runtimeListeners) fn(msg, { id: 'self', tab: { id: 7 } }, noop);
+    if (cb) cb(backendReply(msg));
+  };
+  const pageListeners = {};
+  const tabCtx = vm.createContext({
+    console: { log: noop, warn: noop, error: noop },
+    Date: { now: () => now },
+    chrome: {
+      runtime: { id: 'self', lastError: null, onMessage: { addListener: (f) => tabListeners.push(f) }, sendMessage: sendRuntimeFromTab },
+      storage: { onChanged: listener, local: { get: async () => ({}), set: noop, remove: noop } },
+    },
+    setTimeout: manualTimers ? (fn, ms) => { timers.push([fn, ms || 0]); return timers.length; } : (fn) => { fn(); return 1; },
+    setInterval: noop, clearTimeout: noop, URL, URLSearchParams,
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    SubtitleWindow: class {
+      resetProgress() {} updateSubtitle() {} updateStatus() {} showNotice() {} showReady() {} updateChunkProgress() {} setPlaying() {} close() {}
+      showError(m) { windowErrors.push(m); }
+    },
+    document: { hidden: false, title: 'Song', querySelectorAll: () => [video], querySelector: () => video, contains: () => true, addEventListener: noop },
+  });
+  tabCtx.window = tabCtx;
+  tabCtx.window.location = { href: 'https://www.youtube.com/watch?v=abc123', hostname: 'www.youtube.com', pathname: '/watch', search: '?v=abc123' };
+  tabCtx.window.addEventListener = (name, fn) => { (pageListeners[name] ||= []).push(fn); };
+  tabCtx.window.dispatchEvent = (e) => (pageListeners[e.type] || []).forEach((fn) => fn(e));
+  vm.runInContext(readFileSync(new URL('session.js', ROOT), 'utf8'), tabCtx);
+  vm.runInContext(readFileSync(new URL('content.js', ROOT), 'utf8'), tabCtx);
+
+  const sendToContent = (msg) => new Promise((resolve) => { tabListeners[0](msg, {}, resolve); });
+
+  const makePopup = () => {
+    const { ctx, controls } = loadPopup({ onMessage: { addListener: (f) => runtimeListeners.push(f) } });
+    const classes = new Set();
+    const attrs = {};
+    controls.toggleSubtitles = {
+      disabled: false, style: {}, attrs,
+      setAttribute(k, v) { attrs[k] = v; },
+      classList: {
+        toggle: (c, on) => (on ? (classes.add(c), true) : (classes.delete(c), false)),
+        contains: (c) => classes.has(c),
+      },
+    };
+    ctx.document.documentElement = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } };
+    ctx.chrome.tabs = {
+      query: async () => [{ id: 7, url: 'https://www.youtube.com/watch?v=abc123' }],
+      sendMessage: (_id, msg) => sendToContent(msg),
+    };
+    return { ctx, controls };
+  };
+
+  const advance = (ms) => { now += ms; timers.splice(0).forEach(([fn]) => fn()); };
+  return { makePopup, windowErrors, sendToContent, advance };
+}
+
+test('popup: clicking Turn subtitles on with Yume offline stays Asleep and shows why', async () => {
+  const { makePopup, windowErrors, sendToContent } = wiredTabAndPopup((msg) => (
+    msg.type === 'YUME' ? { ok: false, unavailable: true } : offline
+  ));
+  const { ctx, controls } = makePopup();
+  await ctx.toggleSubtitles();
+  assert.equal(controls.toggleSubtitles.classList.contains('active'), false);
+  assert.equal(controls.toggleSubtitles.attrs['aria-checked'], 'false');
+  assert.equal(controls.toggleText.textContent, 'Turn subtitles on');
+  assert.equal(controls.yumeState.textContent, 'Asleep');
+  assert.match(controls.statusMessage.textContent, /Yume is not running.*START_YUME/);
+  assert.match(controls.statusMessage.className, /\berror\b/);
+  assert.equal(windowErrors.length, 1);
+  assert.equal((await sendToContent({ action: 'GET_STATUS' })).active, false);
+});
+
+test('popup: a background start that fails later flips the open popup back to Asleep with the error', async () => {
+  let failError = '';
+  const { makePopup, advance } = wiredTabAndPopup((msg) => {
+    if (msg.type !== 'YUME') return offline;
+    if (msg.cmd === 'start') return { ok: true, state: 'starting' };
+    return failError ? { ok: true, state: 'stopped', last_error: failError } : { ok: true, state: 'starting' };
+  }, { manualTimers: true });
+
+  const popup = makePopup();
+  // One-click start accepted 'start': popup shows active right away without hanging
+  await popup.ctx.toggleSubtitles();
+  assert.equal(popup.controls.toggleText.textContent, 'Subtitles on');
+  assert.equal(popup.controls.yumeState.textContent, 'Listening to this tab');
+
+  // Helper fails 20 s later while popup is still open -> flips back to Asleep with the reason
+  failError = 'no .gguf translation model';
+  advance(20000);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(popup.controls.toggleSubtitles.classList.contains('active'), false);
+  assert.equal(popup.controls.toggleText.textContent, 'Turn subtitles on');
+  assert.equal(popup.controls.yumeState.textContent, 'Asleep');
+  assert.match(popup.controls.statusMessage.textContent, /no \.gguf translation model/);
+
+  // Reopening a fresh popup also reads the last failure from GET_STATUS
+  const reopened = makePopup();
+  await reopened.ctx.checkSubtitleStatus();
+  assert.equal(reopened.controls.yumeState.textContent, 'Asleep');
+  assert.match(reopened.controls.statusMessage.textContent, /no \.gguf translation model/);
+});
+
+test('translation-only viewers get Translating..., never an empty box or premature Ready mark', () => {
+  const video = { currentTime: 2, duration: 60 };
+  const { ctx: sCtx, events } = load('session.js', { video });
+  const { ctx: wCtx } = load('subtitle-window.js');
+
+  const el = () => ({ style: { display: 'none' }, textContent: '', className: '', classList: { remove: noop, add: noop } });
+  const parts = { '.subtitle-status': { style: { display: 'block' }, textContent: 'Transcribing...', className: '', classList: { remove: noop, add: noop } } };
+  const win = Object.assign(Object.create(wCtx.SubtitleWindow.prototype), {
+    settings: { showOriginal: false, showEnglish: true, showRomaji: false },
+    isPlaying: false,
+    hadLine: false,
+    currentOriginal: '',
+    currentEnglish: '',
+    currentRomaji: '',
+    element: { dataset: {}, querySelector: (sel) => (parts[sel] ??= el()) },
+  });
+
+  // Forward session events to the window just as content.js does
+  sCtx.window.dispatchEvent = (e) => {
+    events.push(e);
+    if (e.type === 'display-subtitle') win.updateSubtitle(e.detail.original, e.detail.english, e.detail.romaji, e.detail.confidence, e.detail.timing);
+    if (e.type === 'display-status') win.updateStatus(e.detail.message, e.detail.type);
+    if (e.type === 'prefetch-ready') win.showReady();
+  };
+
+  const s = new sCtx.SubtitleSession();
+  s.video = video;
+  s.active = true;
+  s.settings = { showOriginal: false, showEnglish: true, showRomaji: false };
+
+  // 1) Whisper finishes region 0, but translation has not arrived yet
+  s._apply({
+    status: 'transcribing', rev: 1,
+    progress: { regions_done: 1, regions_total: 2, covered: [[0, 30]] },
+    segments: [
+      { id: 1, start: 1, end: 4, text: 'こんにちは', translation: '', romaji: 'konnichiwa', hidden: false },
+      { id: 2, start: 10, end: 13, text: '世界', translation: '', romaji: 'sekai', hidden: false },
+    ],
+  });
+  assert.equal(events.some((e) => e.type === 'prefetch-ready'), false);
+  assert.equal(win.hadLine, false);
+  assert.equal(win.isPlaying, false);
+  assert.equal(parts['.subtitle-original'].style.display, 'none');
+  assert.equal(parts['.subtitle-english'].style.display, 'none');
+  assert.equal(parts['.subtitle-status'].style.display, 'block');
+  assert.equal(parts['.subtitle-status'].textContent, 'Translating...');
+  assert.equal(win.element.dataset.empty, 'false');
+
+  // Alone without a status, an untranslated cue with Original off leaves data-empty="true" (no blank dark box)
+  win.updateStatus('', 'info');
+  win.updateSubtitle('こんにちは', '', 'konnichiwa');
+  assert.equal(win.element.dataset.empty, 'true');
+  assert.equal(win.hadLine, false);
+
+  // 2) Batch 1 translation arrives for line 1 -> Ready fires once, translation renders
+  s._apply({
+    status: 'translating', rev: 2,
+    progress: { regions_done: 2, regions_total: 2, covered: [[0, 30], [30, 60]] },
+    segments: [{ id: 1, start: 1, end: 4, text: 'こんにちは', translation: 'Hello', romaji: 'konnichiwa', hidden: false }],
+  });
+  assert.equal(events.filter((e) => e.type === 'prefetch-ready').length, 1);
+  assert.equal(win.isPlaying, true);
+  assert.equal(win.hadLine, true);
+  assert.equal(parts['.subtitle-status'].style.display, 'none');
+  assert.equal(parts['.subtitle-original'].style.display, 'none');
+  assert.equal(parts['.subtitle-english'].style.display, 'block');
+  assert.equal(parts['.subtitle-english'].textContent, 'Hello');
+  assert.equal(win.element.dataset.empty, 'false');
+
+  // 3) Quiet gap between lines -> transparent box, Ready never re-appears in status because hadLine is true
+  video.currentTime = 7;
+  s._render();
+  assert.equal(win.element.dataset.empty, 'true');
+  win.showReady();
+  assert.equal(parts['.subtitle-status'].style.display, 'none');
+
+  // 4) Reaching line 2 before its translation arrives shows Translating... again
+  video.currentTime = 11;
+  s._render();
+  assert.equal(parts['.subtitle-status'].style.display, 'block');
+  assert.equal(parts['.subtitle-status'].textContent, 'Translating...');
+  assert.equal(win.element.dataset.empty, 'false');
 });
