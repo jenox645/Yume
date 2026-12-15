@@ -67,6 +67,7 @@ class SubtitleWindow {
     this.isResizing = false;
     this.dragOffset = { x: 0, y: 0 };
     this.isPlaying  = false;
+    this.hadLine    = false;  // a line was shown since the last (re)start
     this.settings   = {};
     this.currentOriginal = '';
     this.currentEnglish  = '';
@@ -383,6 +384,7 @@ class SubtitleWindow {
     const sing = newLine || this._singDrifted(timing);
     if (newLine) this._animateLine(q('.subtitle-content'));
     this.isPlaying = true;
+    this.hadLine = true;
     this.currentOriginal = original || '';
     this.currentEnglish  = english || '';
     this.currentRomaji   = romaji || '';
@@ -508,7 +510,8 @@ class SubtitleWindow {
         setTimeout(() => { toast.style.display = 'none'; }, 600);
       }, 2000);
     }
-    if (!this.isPlaying) {
+    // Not in a quiet gap between lines: only before the first one
+    if (!this.isPlaying && !this.hadLine) {
       const statusEl = this.element.querySelector('.subtitle-status');
       if (statusEl) { statusEl.textContent = 'Ready \u2713'; statusEl.style.display = 'block'; statusEl.className = 'subtitle-status status-success'; }
     }

@@ -842,6 +842,10 @@ test('an empty window does not cover the video', () => {
   win.updateStatus('', 'info');
   assert.equal(parts['.subtitle-status'].style.display, 'none');
   assert.equal(win.element.dataset.empty, 'true');
+
+  // The buffer becoming ready in a quiet gap between lines says nothing in the box
+  win.showReady();
+  assert.equal(parts['.subtitle-status'].style.display, 'none');
 });
 
 test('vertical is for Japanese and Chinese: other scripts keep the plain box', () => {
