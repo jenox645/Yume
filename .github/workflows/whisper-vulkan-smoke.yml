@@ -62,4 +62,8 @@ jobs:
           echo "${MODEL_SHA}  models/whisper/${MODEL_FILE}" | sha256sum -c -
 
       - name: Run Vulkan smoke test
+        # llvmpipe reports itself as a CPU, and ggml-vulkan skips CPU devices unless
+        # one is named here. Real cards are found without it.
+        env:
+          GGML_VK_VISIBLE_DEVICES: "0"
         run: python tests/ci/whisper_vulkan_smoke.py --require-binary
