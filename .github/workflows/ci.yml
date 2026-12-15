@@ -124,6 +124,25 @@ jobs:
       - name: Real extension against the real server code
         run: npm run e2e
 
+  a11y:
+    name: Popup accessibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Popup accessibility check (WCAG 2.2 A/AA)
+        run: npm run a11y
+
   quality:
     name: Code Quality
     runs-on: ubuntu-latest
@@ -239,3 +258,6 @@ jobs:
 
       - name: Run ESLint
         run: npx eslint extension/ tests/js/ tests/e2e/
+
+      - name: Lint Firefox extension
+        run: npm run lint:firefox
