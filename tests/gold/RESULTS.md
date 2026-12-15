@@ -95,3 +95,25 @@ neighbouring line's slot. Line by line fixed every one checked, at the same spee
 Hy-MT2-7B is the recommendation, Hy-MT2-1.8B the one for small cards. No thinking tokens from either. Both run on
 llama.cpp b11407. Arabic romanization by the LLM stayed usable on 7B and got worse on 1.8B. Custom prompts keep the
 JSON route. French rests on 4 clips, and the blind reading is one reader's.
+
+### Hy-MT3 (December 2026)
+
+Tencent's successor, Apache-2.0 like Hy-MT2, with the same prompt template and the same recommended sampling, so
+Yume's dedicated route takes it unchanged (the model name matches `hy-?mt`). Same clips, same route, llama.cpp b11407:
+
+| Model, line by line | chrF EN | chrF FR | Names EN | Names FR | s per 10 lines | File |
+|---|---|---|---|---|---|---|
+| Hy-MT2-7B Q4_K_M | 57.4 | 60.1 | 105/144 | 25/38 | 3.1 | 4.6 GB |
+| Hy-MT3-7B Q4_K_M | **59.3** | **61.3** | 107/144 | 25/38 | 3.1 | 5.1 GB |
+| Hy-MT2-1.8B Q4_K_M | **56.9** | **60.9** | 101/144 | 22/38 | 1.2 | 1.1 GB |
+| Hy-MT3-1.8B Q4_K_M | 55.2 | 58.8 | 106/144 | 25/38 | 1.2 | 1.3 GB |
+
+A blind reading of the two 7B models, 82 lines that differed, letters shuffled per line and the key opened
+afterwards: Hy-MT3 about 5 serious errors and 1 minor, Hy-MT2 about 4 and 3. Hy-MT3 added a name the line does
+not hold ("Tsarevich Dmitry, the younger son of Ivan the Terrible"), fused "the late tsar, Fyodor Nikitich
+Romanov" into one person, dropped one of two names in a list and gave "Read you."; Hy-MT2 invented a speaker's
+plan, added "continuous troubles" to a cut-off line and turned a verse around. A tie within one reader's noise. VRAM was not separable from the desktop's own share
+that day; the files are 10-20 % larger.
+
+Not adopted as the default: chrF moves by less than the spread between clips, the reading is even, and the 1.8B is
+worse on chrF. Hy-MT3-7B is a fair choice for anyone who has it (profiles `hy3_7prod`, `hy3_18prod`).
