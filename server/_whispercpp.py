@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 import uuid
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,9 @@ REQUEST_TIMEOUT_S = 600
 TEMPERATURE_STEP = 0.2  # whisper.cpp's own fallback when a pass looks stuck: tests/gold/RESULTS.md
 LOOP_MIN_LINES = 4
 LOOP_SIMILARITY = 0.7
+# One thread that lives as long as this process starts every whisper-server: Linux ends the
+# child with the thread that started it, and the loader and preview threads do not last
+_starter = ThreadPoolExecutor(max_workers=1, thread_name_prefix="whisper-cpp-starter")
 
 
 class EngineLost(RuntimeError):
@@ -122,7 +126,8 @@ def _without_drifting_loops(lines):
 
 
 def _die_with_this_process_linux():
-    """preexec_fn: the kernel ends the child when this process dies, however it dies."""
+    """preexec_fn: the kernel ends the child when this process dies, however it dies.
+    For the kernel that is the thread that started the child: see _starter."""
     import ctypes
     import signal
 
@@ -193,14 +198,15 @@ class WhisperCpp:
         cmd = [*self._command, "-m", str(self._path), "--host", "127.0.0.1", "--port", str(self.port)]
         cmd += ["--request-path", self._secret]
         win = sys.platform == "win32"
-        self._proc = subprocess.Popen(
+        self._proc = _starter.submit(
+            subprocess.Popen,
             cmd,
             stdout=self._log,
             stderr=self._log,
             cwd=self._path.parent,
             creationflags=subprocess.CREATE_NO_WINDOW if win else 0,
             preexec_fn=None if win else _die_with_this_process_linux,  # nosec B606
-        )
+        ).result()
         self._job = _die_with_this_process_windows(self._proc) if win else None
         self._wait_until_up()
         self._check_on_the_gpu()

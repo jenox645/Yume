@@ -178,7 +178,7 @@ def _offer_vocal_isolation() -> None:
     info(f"{C.DIM}Separates the singer from the music before Whisper listens: fewer mistakes on songs.{C.RESET}")
     info(f"{C.DIM}Demucs htdemucs on PyTorch with CUDA, about {vocals.DOWNLOAD_GB:.0f} GB to download.{C.RESET}")
     print()
-    if ask_yn("Install vocal isolation?", True):
+    if ask_yn("Install vocal isolation?", True, unattended=False):
         vocals.install()
 
 

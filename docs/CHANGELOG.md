@@ -9,6 +9,16 @@
 - **YouTube on Windows:** a first Setup recommends the Deno helper, because Chrome, Edge and Brave lock their cookies while they are open. A choice you saved is kept. The guide says Firefox drops temporary add-ons when it closes.
 - **Downloads that look alive:** fetching a Whisper model in Setup, or switching models in the terminal, shows a moving line with the seconds. Setup's steps count 1, 2, 3 without skipping.
 - **One name for one-click start:** the terminal called it "Auto start" in some places. The `autostart` command is unchanged.
+- **The subtitle window reopens where you left it.** On any page taller than the screen it came back in the bottom left corner, almost out of sight.
+- **Subtitles that stopped or stayed wrong:** a video you left no longer puts its errors or its "Ready" on the next one; a page open while Yume was updated says to reload it; "Lost contact" goes away when the server answers; the reading line turned on while Yume starts now shows; a custom stream URL survives a change of language; YouTube's home page and lists no longer start a job of their own.
+- **No waiting for other songs:** opening a video no longer hangs while another song's vocals are being separated, and a song you skipped is not separated first.
+- **Retries that retry:** turning subtitles on again translates the lines the translator had given up on, and hears again a section your blacklist left empty. A download that fails keeps the lines already saved.
+- **The cache no longer mixes models:** switching the Whisper or the translation model in the middle of a video could save lines under the wrong one. A song heard without separated vocals is no longer saved as if it had them. A full disk no longer costs the subtitles.
+- **Switching models:** another Whisper model can be picked after the first one failed to load, and a switch during the first load is refused instead of ending with the wrong model. The model picked in the popup stays picked, the switch counts the seconds, and translator settings changed just before it are kept.
+- **A busy translator** (HTTP 429 or 503) no longer lowers the translation quality until a restart.
+- **AMD cards on Linux:** whisper.cpp was stopped by the system right after its model had loaded. Fixed from the documentation and a test; not yet run on a real AMD card.
+- **One-click start** works again after the computer was shut down with Yume running, Yume no longer stops when a computer wakes in the middle of a video, and Stop works right after Start.
+- **The terminal keeps what is yours:** Ctrl+C at a question cancels instead of accepting; leaving "Setup again" halfway no longer turns off one-click start; a config file Yume cannot read is kept as `yume_config.json.broken`; files saved with a byte order mark are read; an interrupted FFmpeg or Deno install no longer counts as installed; a failed Whisper start also stops the translator, which kept its graphics memory; `launch` without a terminal keeps the servers running and downloads nothing unasked.
 - **Stopping Yume leaves other programs' Deno alone:** `yume stop` killed any Deno process on port 4416, the PO-token helper's port. Yume now starts its helper by its full path and only stops a Deno whose command line has it. Found by Greptile.
 
 ### v0.3.0

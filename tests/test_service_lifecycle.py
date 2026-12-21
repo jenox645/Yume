@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -69,10 +70,21 @@ class TestServeLeavesNothingBehind:
 
     def test_an_old_stop_request_does_not_stop_the_new_supervisor(self, state_dir, monkeypatch):
         service.STOP_FILE.write_text("left by a crash")
+        os.utime(service.STOP_FILE, (time.time() - 86400,) * 2)
         seen = []
         monkeypatch.setattr(service._Supervisor, "run", lambda self: seen.append(self._stop_requested()) or 0)
         _serve()
         assert seen == [False]
+
+    def test_a_stop_pressed_right_after_start_is_kept(self, state_dir, monkeypatch):
+        """Stop reached the new process before it had read its config: it deleted the
+        request, and Yume kept running after "Stop"."""
+        service.STOP_FILE.write_text("pressed while Python was starting")
+        seen = []
+        monkeypatch.setattr(service._Supervisor, "run", lambda self: seen.append(self._stop_requested()) or 0)
+        _serve()
+        assert seen == [True]
+        assert not service.STOP_FILE.exists()
 
     def test_a_failed_start_stays_readable_after_exit(self, state_dir, monkeypatch):
         monkeypatch.setattr("yume.servers.build_server_env", lambda: {})
@@ -154,6 +166,24 @@ class TestIdle:
         monkeypatch.setattr(sup, "_active", lambda: seen.append(1) or next(polls, False))
         assert sup.run() == 0
         assert len(seen) > 6  # stopped only after the activity ended
+
+    def test_waking_the_computer_does_not_stop_a_video(self, state_dir, monkeypatch):
+        """A laptop closed for an hour mid-video: on waking, no page had polled yet
+        and an hour had "passed", so Yume stopped under the viewer."""
+        sup = service._Supervisor({**CFG, "auto_stop_minutes": 30})
+        sup.procs.dead = lambda: []
+        clock = {"now": 1000.0, "ticks": 0}
+
+        def sleep(seconds):
+            clock["ticks"] += 1
+            clock["now"] += 3600 if clock["ticks"] == 3 else seconds  # asleep during the third tick
+            if clock["ticks"] == 6:
+                service.STOP_FILE.write_text("1")
+
+        monkeypatch.setattr(service, "time", types.SimpleNamespace(time=lambda: clock["now"], sleep=sleep))
+        monkeypatch.setattr(sup, "_active", lambda: clock["ticks"] != 3)  # the page polls again one tick later
+        assert sup._supervise() == 0
+        assert clock["ticks"] == 6  # it ran until it was asked to stop
 
 
 class TestStartBackends:

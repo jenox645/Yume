@@ -61,6 +61,7 @@ BATCH_SIZE = 10
 _DEDICATED_RE = re.compile(r"hy-?mt", re.IGNORECASE)
 _DEDICATED_SAMPLING = {"temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05}
 TIMEOUT_S = 120  # consumer GPUs can take >60 s before the first token of a batch
+_BUSY = ("HTTP 429", "HTTP 503")
 
 
 class TranslationError(Exception):
@@ -459,6 +460,9 @@ class Translator:
                 last_err = e
                 # Unreachable server: no point trying other formats
                 if "unreachable" in str(e):
+                    raise
+                # Nor when it is only busy (rate limit, model still loading): the format is not at fault
+                if str(e).startswith(_BUSY):
                     raise
                 # A 5xx from a format that already worked is a transient model
                 # failure, not missing format support — don't downgrade for it.

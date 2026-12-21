@@ -29,7 +29,8 @@ MODEL_SUFFIX = "+" + MODEL + "3"
 # Not "Entertainment" or "Film & Animation": that is where anime openings are
 SPOKEN_CATEGORIES = {"News & Politics", "Education", "Science & Technology"}
 
-_lock = threading.Lock()
+_lock = threading.Lock()  # one separation at a time
+_check_lock = threading.Lock()  # not _lock: a new video asks while a song is being separated
 _model = None
 _checked = False
 _reason = ""  # why isolation is unavailable ("" = available)
@@ -39,7 +40,7 @@ def available():
     """(True, "") if vocals can be separated on this machine, else (False, why).
     Imports torch only once; never raises."""
     global _checked, _reason
-    with _lock:
+    with _check_lock:
         if not _checked:
             _checked = True
             try:

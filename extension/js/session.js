@@ -24,6 +24,9 @@ const START_WAIT_S = 900;      // starting Yume ourselves (first run downloads t
 const START_GRACE_S = 15;      // the helper may not have written its state yet
 const NOT_RUNNING = 'Yume is not running — start it with START_YUME (or turn on one-click start: ' +
   '"python pocket_yume.py autostart on")';
+// The browser cuts an open page off from an extension that was reloaded or updated
+const RELOADED = 'Yume was reloaded or updated — reload this page (F5) to go on';
+const cutOff = () => !chrome.runtime?.id;
 
 // eslint-disable-next-line no-redeclare
 class SubtitleSession {
@@ -44,6 +47,7 @@ class SubtitleSession {
     this.timingOffset = 0;      // seconds (+ = later)
     this.settings = {};
     this.params = null;
+    this.streamUrl = '';        // the custom stream URL of this video, kept for a restart (content.js)
     this.checking = null;       // settles once the initial server check moves past immediate errors
     this._pollTimer = null;
     this._readySignaled = false;
@@ -79,11 +83,13 @@ class SubtitleSession {
     this._readySignaled = false;
     window.dispatchEvent(new CustomEvent('pipeline-reset'));
 
+    if (cutOff()) throw new Error(RELOADED);
     const { settings = {}, customStreamUrl } = await chrome.storage.local.get(['settings', 'customStreamUrl']);
     // Stopped meanwhile: stop() already ran its removeListener, so adding it
     // now would leave it registered for good
     if (aborted()) return false;
     this.settings = settings;
+    this.streamUrl = customStreamUrl || this.streamUrl;
     this.timingOffset = (settings.timingOffset || 0) / 10;
     chrome.storage.onChanged.addListener(this._onStorage);
 
@@ -91,7 +97,8 @@ class SubtitleSession {
     if (aborted()) return false;
 
     this.videoId = SubtitleSession.videoId(video);
-    this.params = this._jobParams(settings, customStreamUrl);
+    // this.settings: the wait for the server can take minutes, and the popup may have changed them
+    this.params = this._jobParams(this.settings, this.streamUrl);
     this._status('Starting...', 'loading');
     await this._createJob();
     if (aborted()) return false;
@@ -158,6 +165,7 @@ class SubtitleSession {
 
   static api(request) {
     return new Promise((resolve) => {
+      if (cutOff()) { resolve({ ok: false, status: 0, cutOff: true, data: { error: RELOADED } }); return; }
       chrome.runtime.sendMessage({ type: 'API', request }, (resp) => {
         resolve(chrome.runtime.lastError ? { ok: false, status: 0, data: { error: chrome.runtime.lastError.message } } : resp);
       });
@@ -231,11 +239,17 @@ class SubtitleSession {
   }
 
   async _createJob() {
+    const gen = this.generation;
     // t: where playback starts (YouTube resumes where you left off) — what to transcribe first
     const t = this.video && Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
     const r = await SubtitleSession.api({
       method: 'POST', path: '/jobs', body: { ...this.params, t: Number(t.toFixed(1)) }, timeout: 20000,
     });
+    if (gen !== this.generation) {
+      // Stopped meanwhile: stop() did not know this job yet, so nothing told the server
+      if (r.ok) SubtitleSession.api({ method: 'POST', path: `/jobs/${r.data.id}/leave` });
+      return;
+    }
     if (!r.ok) throw new Error(r.data?.error || `Server error ${r.status}`);
     this.jobId = r.data.id;
     this.rev = 0;
@@ -266,8 +280,13 @@ class SubtitleSession {
     this._schedulePoll(delay, gen);
   }
 
-  // False: the job failed, polling ends.
+  // False: the job failed or the session was stopped, polling ends.
   async _handlePoll(r) {
+    if (r.cutOff) {
+      if (this.status !== 'done') this._fail(RELOADED);  // a finished job's lines are all here: they play on
+      return false;
+    }
+    const wasLost = this._unreachable >= 3;
     if (r.status === 404) {
       // Server restarted, cache cleared or Whisper model switched: start over
       // (the server reloads whatever it already has cached).
@@ -280,13 +299,19 @@ class SubtitleSession {
     } else if (r.status === 0 && ++this._unreachable === 3) {
       return this._lostContact();
     }
+    // Without a line on screen, "Lost contact" stayed up until the next one
+    if (wasLost && !this._unreachable && this.cues.length && !this._hasVisibleText(this.current)) {
+      this._status(this._waitingStatus, 'loading');
+    }
     return true;
   }
 
   // False: Yume itself stopped, nothing will answer again. Otherwise keep
   // polling: a restarted server answers 404 and the job is recreated.
   async _lostContact() {
+    const gen = this.generation;
     const s = await SubtitleSession.yume('status');
+    if (gen !== this.generation) return false;  // its error would end the next video's session
     if (s.ok && s.state === 'stopped') {
       this._fail(`${s.last_error || 'Yume stopped'} — press Turn subtitles on in the Yume popup to start it again`);
       return false;

@@ -34,7 +34,7 @@ def _offer_llama_server() -> bool:
         return False
     warn("The translator would run on the CPU (llama-cpp-python has no GPU support here).")
     info("llama.cpp's own GPU server translates ~10x faster — about 200-700 MB to download.")
-    if not ask_yn("Install it now?", True):
+    if not ask_yn("Install it now?", True, unattended=False):
         return False
     return llama_server.install(gpu)
 
@@ -131,7 +131,7 @@ def _offer_missing_packages() -> None:
     missing = missing_requirements()
     if missing:
         warn(f"Missing server packages: {', '.join(missing)}")
-        if ask_yn("Install them now?", True):
+        if ask_yn("Install them now?", True, unattended=False):
             from yume.installers import install_python_deps
 
             install_python_deps()
@@ -171,6 +171,7 @@ def _launch_inner(cfg: dict, procs: servers.Processes) -> None:
         warn("AMD RDNA1 GPU detected. Setting HSA_OVERRIDE_GFX_VERSION=10.3.0")
         info("Add 'export HSA_OVERRIDE_GFX_VERSION=10.3.0' to ~/.bashrc to make this permanent.")
     if not _start_translation(cfg, procs, env) or not _start_whisper(cfg, procs, env):
+        procs.stop(cfg, timeout=1)  # or the translator keeps its VRAM, and no menu can stop it
         return
 
     bk = cfg.get("translation_backend", "llamacpp")
@@ -242,7 +243,7 @@ def _ensure_python_engine(env: dict) -> bool:
     if not _try_import("llama_cpp"):
         error("llama-cpp-python not installed! This is the translation engine.")
         info(f"You can also install it manually: {C.CYAN}pip install llama-cpp-python{C.RESET}")
-        if ask_yn("Install now?"):
+        if ask_yn("Install now?", unattended=False):
             install_llamacpp_python()
         if not _try_import("llama_cpp"):
             warn("Translation cannot start without it. Launch Yume again once it is installed.")

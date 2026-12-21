@@ -15,7 +15,7 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Callable
 
-from config import CONFIG_DIR, config_export, config_import, load_config, save_config
+from config import CONFIG_DIR, config_export, config_import, load_config
 from yume.constants import GGUF_DIR, LOGS_DIR, MODELS_DIR, SERVER_DIR, TOOLS_DIR, VERSION
 from yume.ui import C, ask_arrow, enable_ansi, error, header, info, pause
 
@@ -62,10 +62,7 @@ def _autostart(cfg, args):
 def _setup(cfg, args):
     from yume.setup import setup_wizard
 
-    rerun = bool(cfg.get("first_run_complete"))
-    cfg["first_run_complete"] = False
-    save_config(cfg)
-    return setup_wizard(cfg, rerun=rerun)
+    return setup_wizard(cfg, rerun=bool(cfg.get("first_run_complete")))
 
 
 def _settings(cfg, args):

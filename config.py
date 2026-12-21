@@ -6,6 +6,7 @@ import json
 import math
 import re
 import os
+import shutil
 import time
 import logging
 from pathlib import Path
@@ -53,6 +54,8 @@ DEFAULT_CONFIG = {
 }
 
 MAX_PORT = 65535
+
+_READ = "utf-8-sig"  # UTF-8, with or without the mark PowerShell and Notepad put first
 
 # Keys older versions wrote that nothing reads any more; dropped on load so they
 # don't sit in the file looking like settings that do something.
@@ -130,7 +133,7 @@ def load_config() -> dict:
     """Load config from disk, merged with defaults."""
     if CONFIG_FILE.exists():
         try:
-            with open(CONFIG_FILE, encoding="utf-8") as f:
+            with open(CONFIG_FILE, encoding=_READ) as f:
                 data = json.load(f)
             if not isinstance(data, dict):
                 _log.warning("[load_config] Config file is not a JSON object — using defaults")
@@ -148,7 +151,7 @@ def load_config() -> dict:
             print(f"     File: {CONFIG_FILE}")
             # Try to recover by fixing common backslash issues
             try:
-                raw = CONFIG_FILE.read_text(encoding="utf-8")
+                raw = CONFIG_FILE.read_text(encoding=_READ)
                 # Replace single backslashes that aren't already escaped or part of JSON escapes
                 fixed = re.sub(r'(?<!\\)\\(?![\\"/bfnrtu])', r"\\\\", raw)
                 data = json.loads(fixed)
@@ -174,9 +177,14 @@ def save_config(cfg: dict) -> None:
     since this process loaded the config, and not changed here, keeps the
     value on disk instead of being reverted by this process's stale copy."""
     try:
-        on_disk = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        on_disk = json.loads(CONFIG_FILE.read_text(encoding=_READ))
+    except OSError:
         on_disk = {}
+    except ValueError:  # a typo in a hand edit: every setting is still in there
+        on_disk = {}
+        kept = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.broken")
+        shutil.copyfile(CONFIG_FILE, kept)
+        print(f"  !  Yume could not read your old config file. It is kept as {kept}")
     if isinstance(on_disk, dict) and _loaded:
         for key, value in on_disk.items():
             if key in _loaded and value != _loaded[key] and cfg.get(key) == _loaded[key]:
@@ -242,7 +250,7 @@ def config_import(path: Path | str) -> dict | None:
         print(f"  x  File not found: {path}")
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding=_READ))
         if not isinstance(data, dict):
             print("  x  Invalid config file (not a JSON object)")
             return None

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+import time
+
 from yume import servers
 from yume.constants import LOGS_DIR, VERSION, backend_info
 from yume.network import check_server, check_translation_server
@@ -126,6 +129,21 @@ def _runtime_actions() -> list[tuple[str, str, object]]:
     ]
 
 
+def _keep_running(cfg: dict, procs: servers.Processes) -> None:
+    """No terminal to show a menu on (nohup): wait until Whisper stops, then exit.
+    Subtitles go on without the translator."""
+    if not procs:
+        info("No terminal for the menu, and these servers were started elsewhere: nothing to do here.")
+        sys.exit(0)
+    info("No terminal for the menu: the servers keep running. To run Yume without one: pocket_yume.py serve")
+    watched = [p for name, p in procs if name == "Whisper"] or [p for _name, p in procs]
+    while any(p.poll() is None for p in watched):
+        time.sleep(5)
+    error(f"The server has stopped. Its log: {LOGS_DIR}")
+    _stop_all(cfg, procs)
+    sys.exit(1)
+
+
 def runtime_menu(cfg: dict, procs: servers.Processes, bk: str) -> None:
     """Live menu: stats, blacklist, model swap, logs."""
     bi = backend_info(bk)
@@ -144,7 +162,10 @@ def runtime_menu(cfg: dict, procs: servers.Processes, bk: str) -> None:
                 + [("Stop & Return", "Shut down all servers and go back to main menu")],
                 default=0,
                 allow_back=False,
+                unattended=-1,
             )
+            if ch == -1:
+                _keep_running(cfg, procs)
             if ch is not None and ch < stop:
                 actions[ch][2](cfg)
             # Default No: this menu opens with Stop highlighted, so two

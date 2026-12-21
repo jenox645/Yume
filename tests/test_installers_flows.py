@@ -118,6 +118,41 @@ class TestArchives:
         assert sorted(n for n, mode in modes if mode == inst.UNIX_EXEC_MODE) == ["ffmpeg", "ffprobe"]  # executable
 
 
+class TestInterruptedExtraction:
+    """Ctrl+C (or a crash) while an archive is extracted: half a program must not
+    sit in tools/, where every check takes it for an installed one."""
+
+    @pytest.fixture
+    def cut_short(self, monkeypatch):
+        def copy(src, dst, *a):
+            dst.write(src.read(2))
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("shutil.copyfileobj", copy)
+        monkeypatch.setattr(inst, "_download_verified", lambda key, dest, label: True)
+
+    def _zip(self, path, *names):
+        with zipfile.ZipFile(path, "w") as zf:
+            for name in names:
+                zf.writestr(name, "a whole program")
+
+    def test_ffmpeg(self, tools, said, monkeypatch, cut_short, capsys):
+        monkeypatch.setattr(inst, "IS_WIN", True)
+        monkeypatch.setattr(inst, "IS_LIN", False)
+        (tools / "ffprobe.exe").write_text("the old one")
+        self._zip(tools / "ffmpeg.zip", "b/bin/ffmpeg.exe", "b/bin/ffprobe.exe")
+        with pytest.raises(KeyboardInterrupt):
+            inst.install_ffmpeg()
+        assert not (tools / "ffmpeg.exe").exists()
+        assert (tools / "ffprobe.exe").read_text() == "the old one"
+
+    def test_deno(self, tools, said, cut_short):
+        self._zip(tools / "deno.zip", f"deno{inst.EXE}")
+        with pytest.raises(KeyboardInterrupt):
+            inst._install_deno_exe()
+        assert not (tools / f"deno{inst.EXE}").exists()
+
+
 class TestFfmpeg:
     def _setup(self, monkeypatch, *, win=True, lin=False, download=True):
         monkeypatch.setattr(inst, "IS_WIN", win)

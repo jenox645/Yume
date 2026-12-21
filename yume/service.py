@@ -17,9 +17,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from yume import servers
 from yume.constants import BASE_DIR, CREATE_NO_WINDOW, IS_WIN, backend_info
@@ -35,6 +37,7 @@ TOKEN_FILE = BASE_DIR / ".yume_token"  # written by the Whisper server
 SERVICE_LOG = "service.log"
 
 TICK_S = 5
+SLEPT_S = 60  # a longer gap between two ticks: the computer was asleep
 WHISPER_START_TIMEOUT_S = 600  # first run downloads the Whisper model
 TRANSLATION_START_TIMEOUT_S = 300
 MAX_TRANSLATION_RESTARTS = 3  # then lines stay untranslated: one bad model must not loop forever
@@ -44,6 +47,7 @@ _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _DETACHED_PROCESS = 0x00000008
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_FILETIME_EPOCH_S = 11_644_473_600  # Windows counts time from 1601, not 1970
 
 
 # ── Process helpers ──────────────────────────────────────────────────────────
@@ -91,6 +95,54 @@ def pid_alive(pid: int | None) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _start_time(pid: int) -> float | None:
+    """When a running process started (as time.time()), or None if unknown."""
+    if IS_WIN:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = _kernel32()
+        k32.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
+        h = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return None
+        try:
+            created, *rest = (wintypes.FILETIME() for _ in range(4))
+            if not k32.GetProcessTimes(h, created, *rest):
+                return None
+            ticks = (created.dwHighDateTime << 32) + created.dwLowDateTime
+            return ticks / 1e7 - _FILETIME_EPOCH_S
+        finally:
+            k32.CloseHandle(h)
+    from yume.utils import _run
+
+    # [[days-]hours:]minutes:seconds since it started, the same on Linux and macOS
+    m = re.fullmatch(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)", _run(["ps", "-p", str(pid), "-o", "etime="]).stdout.strip())
+    if not m:
+        return None
+    days, hours, minutes, seconds = (int(x or 0) for x in m.groups())
+    return time.time() - (((days * 24 + hours) * 60 + minutes) * 60 + seconds)
+
+
+def _supervisor_alive(pid: int | None, record: Path) -> bool:
+    """True if the supervisor that wrote its PID into `record` still runs.
+
+    Shutting the computer down leaves the file behind, and another program can
+    get that PID later: one that started after the file was written, or that
+    Windows does not let us look at (a system process; the supervisor is ours).
+    """
+    try:
+        written = record.stat().st_mtime
+    except OSError:  # deleted since we read it: the supervisor has just stopped
+        return False
+    if not pid or not pid_alive(pid):
+        return False
+    started = _start_time(pid)
+    if started is None:
+        return not IS_WIN
+    return started <= written + 2  # `ps` counts whole seconds
 
 
 def spawn_detached(args: list[str]) -> int:
@@ -188,7 +240,7 @@ def read_state() -> dict:
     if not isinstance(data, dict) or "state" not in data:
         return {"state": "stopped"}
     pid = data.get("pid")
-    if not (isinstance(pid, int) and pid_alive(pid)):
+    if not (isinstance(pid, int) and _supervisor_alive(pid, STATE_FILE)):
         if data.get("state") == "error":
             return {"state": "stopped", "last_error": data.get("message", "")}
         return {"state": "stopped"}
@@ -222,7 +274,7 @@ def _acquire_lock() -> bool:
                 owner = int(LOCK_FILE.read_text(encoding="utf-8").strip() or 0)
             except (OSError, ValueError):
                 owner = 0
-            if owner != os.getpid() and pid_alive(owner):
+            if owner != os.getpid() and _supervisor_alive(owner, LOCK_FILE):
                 return False
             LOCK_FILE.unlink(missing_ok=True)  # stale
             continue
@@ -237,6 +289,18 @@ def _release_lock() -> None:
         if int(LOCK_FILE.read_text(encoding="utf-8").strip() or 0) == os.getpid():
             LOCK_FILE.unlink()
     except (OSError, ValueError):
+        pass
+
+
+def _drop_old_stop_request() -> None:
+    """Delete a stop request left by an earlier run. One made since this process
+    started is for us: Stop can be pressed while Python is still loading."""
+    started = _start_time(os.getpid())
+    try:
+        # A second's margin: `ps` counts whole seconds
+        if started is None or STOP_FILE.stat().st_mtime < started - 1:
+            STOP_FILE.unlink()
+    except FileNotFoundError:
         pass
 
 
@@ -327,9 +391,13 @@ class _Supervisor:
     def _supervise(self) -> int:
         """Watch the servers until stopped, idle for too long, or one of them dies."""
         idle_limit = max(0.0, float(self.cfg.get("auto_stop_minutes", 30))) * 60
-        last_active = time.time()
+        last_active = last_tick = time.time()
         while not self._stop_requested():
             time.sleep(TICK_S)
+            now = time.time()
+            if now - last_tick > SLEPT_S:  # asleep, not idle: the page has yet to poll again
+                last_active = now
+            last_tick = now
             dead = self.procs.dead()
             if any(d.startswith("Whisper") for d in dead):
                 self._state("error", f"{', '.join(dead)} stopped unexpectedly — see logs/")
@@ -337,8 +405,8 @@ class _Supervisor:
             if dead:
                 self._revive_translation(dead)
             if self._active():
-                last_active = time.time()
-            elif idle_limit and time.time() - last_active > idle_limit:
+                last_active = now
+            elif idle_limit and now - last_active > idle_limit:
                 _log.info("idle for %g min — stopping", idle_limit / 60)
                 break
         return 0
@@ -388,7 +456,7 @@ def serve(cfg: dict) -> int:
     if not _acquire_lock():
         _log.info("another supervisor is running — exiting")
         return 0
-    STOP_FILE.unlink(missing_ok=True)
+    _drop_old_stop_request()
     sup = _Supervisor(cfg)
     code = 1
     try:

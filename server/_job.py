@@ -71,6 +71,7 @@ class Job:
         self.mix = None  # a song's whole mix, while `audio` is its vocals: the second listen
         self.voice_level = _regions.QUIET_RMS
         self.listen_again = set()  # region indexes the viewer blacklisted away
+        self.unheard = False  # ...after the audio was freed: the next visit hears them
         self.mode = "full"  # "full": slice local audio; "stream": download each region
         self.regions = []  # [(start, end)]
         self.region_state = []  # pending|running|done|failed
@@ -132,6 +133,17 @@ class Job:
             store = _state.store
             self._word_cache = store.get_word_times(self.video_key, self.lang_key, self.model) if store else {}
         return self._word_cache.get((round(start, 2), text))
+
+    def use_mix(self):
+        """No separated vocals after all: transcripts and word times are the mix's."""
+        self.isolate = False
+        self.model = self.model.removesuffix(_separate.MODEL_SUFFIX)
+        self._word_cache = None  # may hold the vocals'
+
+    def model_switched(self):
+        """Whisper is another model by now. A region waiting for Whisper while the model is
+        switched is heard by the new one: not to be cached under this job's (which is dropped)."""
+        return _state.model_name != self.model.removesuffix(_separate.MODEL_SUFFIX)
 
     def add_region(self, idx, raw):
         """Add a region's raw Whisper segments; mark the region done."""

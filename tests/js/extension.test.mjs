@@ -25,6 +25,7 @@ function load(file, { location = 'https://www.youtube.com/watch?v=abc123', video
     setTimeout, clearTimeout, URLSearchParams, URL, AbortController, fetch: async () => { throw new Error('offline'); },
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     document: { hidden: false, title, querySelector: () => video },
+    getComputedStyle: () => ({ position: 'fixed' }),  // the overlay, once its stylesheet is loaded
   });
   ctx.window = ctx;
   ctx.window.location = { href: url.href, hostname: url.hostname, pathname: url.pathname, search: url.search };
@@ -213,6 +214,30 @@ test('polling tells the user when the server stops answering, and keeps polling'
   const msgs = events.filter((e) => e.type === 'display-status').map((e) => e.detail.message);
   assert.equal(msgs.filter((m) => /Lost contact/.test(m)).length, 1);  // said once, not every poll
   assert.equal(scheduled, 4);
+});
+
+test('"Lost contact" goes away once the server answers, not only at the next line', async () => {
+  const seg = { id: 1, start: 1, end: 3, text: 'a', translation: 'A', hidden: false };
+  const answers = {
+    'the same server': () => ({ ok: true, status: 200, data: { status: 'done', rev: 1, progress: {}, segments: [] } }),
+    'a restarted one': (msg) => (msg.request.method === 'POST'
+      ? { ok: true, status: 200, data: { id: 'new', status: 'done', rev: 1, progress: {}, segments: [seg] } }
+      : { ok: false, status: 404, data: {} }),
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    const { ctx, events } = load('session.js');
+    ctx.chrome.runtime.sendMessage = (_msg, cb) => cb({ ok: false, status: 0, data: {} });
+    const s = new ctx.SubtitleSession();
+    Object.assign(s, { video: { currentTime: 30, duration: 60 }, active: true, jobId: 'a', _schedulePoll: noop });
+    s._apply({ status: 'done', rev: 1, progress: {}, segments: [seg] });
+    const status = () => events.filter((e) => e.type === 'display-status').pop().detail.message;
+    for (let i = 0; i < 3; i++) await s._poll(s.generation);
+    s._render();  // playback goes on, in a gap between lines: the message stays
+    assert.match(status(), /Lost contact/);
+    ctx.chrome.runtime.sendMessage = (msg, cb) => cb(answer(msg));
+    await s._poll(s.generation);
+    assert.equal(status(), '', name);
+  }
 });
 
 test('a Yume that stopped is reported as such, and polling ends', async () => {
@@ -484,6 +509,59 @@ test('after a navigation to a page without a video, Yume still says so', async (
   assert.match(errors[0], /No video found/);
 });
 
+test('a custom stream URL is kept when a setting restarts the job, and dropped at the next video', async () => {
+  const video = { readyState: 4, duration: 60, currentTime: 0, addEventListener: noop, removeEventListener: noop,
+    getBoundingClientRect: () => ({ width: 640, height: 360 }) };
+  const { ctx } = load('session.js', { location: 'https://site.example/one' });
+  const jobs = [];
+  const onMessage = [];
+  const onStorage = new Set();
+  const listeners = {};
+  const timers = [];
+  let store = { settings: { targetLanguage: 'English' }, customStreamUrl: 'https://cdn.example/a.m3u8' };
+  Object.assign(ctx.chrome.runtime, {
+    onMessage: { addListener: (f) => onMessage.push(f) },
+    sendMessage: (msg, cb) => {
+      const { path, method, body } = msg.request || {};
+      if (path === '/jobs' && method === 'POST') jobs.push(body);
+      cb?.({ ok: true, status: 200, data: { id: 'a', status: path === '/health' ? 'ready' : 'downloading', rev: 0, progress: {}, segments: [] } });
+    },
+  });
+  ctx.chrome.storage = {
+    onChanged: { addListener: (f) => onStorage.add(f), removeListener: (f) => onStorage.delete(f) },
+    local: { get: async () => ({ ...store }), remove: (k) => { delete store[k]; } },
+  };
+  Object.assign(ctx, {
+    setTimeout: (fn) => timers.push(fn), setInterval: noop, clearTimeout: noop,
+    SubtitleWindow: class { resetProgress() {} updateStatus() {} updateSubtitle() {} showError() {} close() {} },
+    addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+  });
+  Object.assign(ctx.document, { querySelectorAll: () => [video], contains: () => true, addEventListener: noop });
+  vm.runInContext(readFileSync(new URL('content.js', ROOT), 'utf8'), ctx);
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+  const setTarget = async (targetLanguage) => {
+    const oldValue = store.settings;
+    store = { ...store, settings: { targetLanguage } };
+    [...onStorage].forEach((f) => f({ settings: { oldValue, newValue: store.settings } }));
+    await settle();
+  };
+
+  onMessage[0]({ action: 'TOGGLE_SUBTITLES' }, {}, noop);
+  await settle();
+  await setTarget('French');
+  await setTarget('German');  // and again: it is not only the first restart
+  assert.deepEqual(jobs.map((j) => [j.target, j.stream_url]), [
+    ['English', 'https://cdn.example/a.m3u8'], ['French', 'https://cdn.example/a.m3u8'], ['German', 'https://cdn.example/a.m3u8'],
+  ]);
+  // The next video uses its own page, also when a setting changes before its restart
+  ctx.location = { href: 'https://site.example/two', hostname: 'site.example', pathname: '/two', search: '' };
+  listeners.popstate.forEach((fn) => fn());
+  timers.splice(0).forEach((fn) => fn());
+  await setTarget('Spanish');
+  assert.equal(jobs.at(-1).url, 'https://site.example/two');
+  assert.equal(jobs.at(-1).stream_url, undefined);
+});
+
 // ── popup.js ───────────────────────────────────────────────────────────────
 
 // The popup's settings form against fake controls (ids, min/max as in popup.html)
@@ -706,6 +784,55 @@ test('popup: Switch Model stays disabled until the switch answers', async () => 
   assert.equal(controls.switchWhisperModel.disabled, false);
 });
 
+test('popup: a model switch shows its seconds outside the live region, and stops when it ends', async () => {
+  for (const [reply, message] of [
+    [{ ok: true, status: 200, data: { status: 'ok', model: 'medium' } }, /Switched to medium/],
+    [{ ok: false, status: 500, data: { error: 'Switch failed: no space' } }, /no space/],
+  ]) {
+    const { ctx, controls } = loadPopup();
+    vm.runInContext('globalThis.__now = 0; Date.now = () => globalThis.__now;', ctx);
+    ctx.setTimeout = noop;  // the message clearing itself
+    const ticks = new Map();
+    ctx.setInterval = (fn, ms) => { assert.equal(ms, 1000); ticks.set(ticks.size + 1, fn); return ticks.size; };
+    ctx.clearInterval = (id) => ticks.delete(id);
+    const sent = [];
+    ctx.chrome.runtime.sendMessage = (msg, cb) => sent.push([msg.request.path, cb]);
+    ctx.document.getElementById('whisperModelSelect').value = 'medium';
+    const pending = ctx.switchWhisperModel();
+    const said = controls.modelSwitchStatus.textContent;
+    ctx.__now = 75000;  // by the clock: a browser may hold a timer back
+    ticks.forEach((fn) => fn());
+    assert.equal(controls.modelSwitchElapsed.textContent, '75 seconds so far');
+    assert.equal(controls.modelSwitchStatus.textContent, said);  // read out once, not every second
+    assert.deepEqual(sent.map(([path]) => path), ['/model/switch']);
+    sent[0][1](reply);
+    await pending;
+    assert.equal(ticks.size, 0);
+    assert.equal(controls.modelSwitchElapsed.textContent, '');
+    assert.match(controls.modelSwitchStatus.textContent, message);
+  }
+  // The seconds are not in a live region, or a screen reader would read each one
+  const html = readFileSync(new URL('../popup.html', ROOT), 'utf8');
+  assert.doesNotMatch(html.match(/<div id="modelSwitchElapsed"[^>]*>/)[0], /role=|aria-live/);
+});
+
+test('popup: the model picked in the list survives the stats refresh', async () => {
+  const { ctx, controls } = loadPopup();
+  ctx.setHtml = noop;
+  let model = 'small';
+  ctx.chrome.runtime.sendMessage = (_msg, cb) => cb({ ok: true, status: 200, data: { model } });
+  const select = ctx.document.getElementById('whisperModelSelect');
+  await ctx.fetchStats();
+  assert.equal(select.value, 'small');  // opens on the model in use
+  select.value = 'large-v3';  // picked, not switched yet
+  await ctx.fetchStats();  // every 5 s while Server Stats is open
+  assert.equal(select.value, 'large-v3');
+  model = 'medium';  // switched elsewhere (the CLI)
+  await ctx.fetchStats();
+  assert.equal(select.value, 'medium');
+  assert.equal(controls.currentWhisperModel.textContent, 'medium');
+});
+
 test('popup: export on a tab without Yume says to reload it', async () => {
   const { ctx, controls } = loadPopup();
   ctx.sendToTab = async () => { throw new Error('Could not establish connection. Receiving end does not exist.'); };
@@ -725,6 +852,103 @@ test('a session stopped while it reads its settings leaves no storage listener b
   release();
   assert.equal(await started, false);
   assert.equal(live.size, 0);  // it was added after stop() removed it, and never removed again
+});
+
+// A session whose requests are answered by hand, one at a time
+function heldSession() {
+  const { ctx, events } = load('session.js');
+  const requests = [];
+  ctx.chrome.runtime.sendMessage = (msg, answer) => {
+    requests.push({ name: msg.type === 'YUME' ? `YUME:${msg.cmd}` : `${msg.request.method || 'GET'} ${msg.request.path}`, body: msg.request?.body, answer });
+  };
+  const s = new ctx.SubtitleSession();
+  s.video = { duration: 60, currentTime: 0, addEventListener: noop, removeEventListener: noop };
+  s.params = { video_id: 'one' };
+  s.active = true;
+  const settle = () => new Promise((r) => setImmediate(r));
+  return { s, requests, events, settle, ctx };
+}
+
+test('a job that answers after the viewer left is left too, and shows nothing', async () => {
+  const { s, requests, events } = heldSession();
+  const created = s._createJob();
+  s.stop();  // the next video: the page's window now belongs to its session
+  events.length = 0;
+  requests[0].answer({ ok: true, status: 200, data: {
+    id: 'late', status: 'transcribing', rev: 1, progress: {}, notice: 'This video sounds like English',
+    segments: [{ id: 1, start: 0, end: 2, text: 'old', hidden: false }],
+  } });
+  await created;
+  assert.deepEqual(events.map((e) => e.type), []);  // "Ready", the notice and the badge were the old video's
+  assert.equal(requests.at(-1).name, 'POST /jobs/late/leave');  // the GPU kept working for a video nobody watched
+  assert.equal(s.jobId, null);
+});
+
+test('a session stopped while it was failing does not end the next video\'s subtitles', async () => {
+  // The server restarted (404) and the job cannot be created again
+  const a = heldSession();
+  a.s.jobId = 'old';
+  const poll = a.s._poll(a.s.generation);
+  a.requests[0].answer({ ok: false, status: 404, data: {} });
+  await a.settle();
+  a.s.stop();
+  a.requests.find((r) => r.name === 'POST /jobs').answer({ ok: false, status: 500, data: { error: 'boom' } });
+  await poll;
+  assert.deepEqual(a.events.filter((e) => e.type === 'display-error').map((e) => e.detail.message), []);
+
+  // Yume stopped answering, and the helper is still being asked about it
+  const b = heldSession();
+  b.s.jobId = 'old';
+  b.s._unreachable = 2;
+  const last = b.s._poll(b.s.generation);
+  b.requests[0].answer({ ok: false, status: 0, data: {} });
+  await b.settle();
+  b.s.stop();
+  b.requests.find((r) => r.name === 'YUME:status').answer({ ok: true, state: 'stopped' });
+  await last;
+  assert.deepEqual(b.events.filter((e) => e.type === 'display-error').map((e) => e.detail.message), []);
+});
+
+test('after Yume is reloaded or updated, an open page says to reload it', async () => {
+  const poll = async (status) => {
+    const { ctx, events } = load('session.js');
+    delete ctx.chrome.runtime.id;  // what the browser leaves of an old content script
+    ctx.chrome.runtime.sendMessage = () => { throw new Error('Extension context invalidated.'); };
+    const s = new ctx.SubtitleSession();
+    s.jobId = 'a';
+    s.status = status;
+    s._schedulePoll = () => assert.fail('nothing will ever answer again');
+    await s._poll(s.generation);
+    return events.filter((e) => e.type === 'display-error').map((e) => e.detail.message);
+  };
+  const [message] = await poll('transcribing');  // the lines stopped coming without a word
+  assert.match(message, /reload this page \(F5\)/);
+  assert.deepEqual(await poll('done'), []);  // every line is here already: they keep playing
+
+  // The next video: not the browser's "Extension context invalidated."
+  const { ctx } = load('session.js');
+  delete ctx.chrome.runtime.id;
+  ctx.chrome.storage.local.get = () => { throw new Error('Extension context invalidated.'); };
+  await assert.rejects(new ctx.SubtitleSession().start({ duration: 60, currentTime: 0 }), /reload this page \(F5\)/);
+});
+
+test('romaji turned on while Yume is still starting is in the job', async () => {
+  const { s, requests, settle, ctx } = heldSession();
+  let onStorage;
+  ctx.chrome.storage.onChanged = { addListener: (f) => { onStorage = f; }, removeListener: noop };
+  ctx.chrome.storage.local.get = async () => ({ settings: { showRomaji: false } });
+  const started = s.start(s.video);
+  await settle();
+  assert.equal(requests[0].name, 'GET /health');  // the model can take minutes to load
+  await s.setRomanize(true);  // what content.js does when the popup's setting changes
+  onStorage({ settings: { newValue: { showRomaji: true } } });
+  requests[0].answer({ ok: true, status: 200, data: { status: 'ready' } });
+  await settle();
+  const job = requests.find((r) => r.name === 'POST /jobs');
+  assert.equal(job.body.romanize, true);
+  job.answer({ ok: true, status: 200, data: { id: 'a', status: 'done', rev: 1, progress: {}, segments: [] } });
+  await started;
+  s.stop();
 });
 
 test('a finished run fading its badge does not hide the next run\'s badge', () => {

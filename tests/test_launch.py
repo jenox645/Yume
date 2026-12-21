@@ -101,7 +101,7 @@ def test_retry_checks_again():
 
 
 class Launch:
-    def __init__(self, cfg=None, *, existing=None, busy=(), ensure=None, yns=(), missing=()):
+    def __init__(self, cfg=None, *, existing=None, busy=(), ensure=None, yns=(), missing=(), fails=()):
         self.cfg = {
             "translation_backend": "llamacpp", "whisper_port": 5001, "translation_port": 5000,
             "whisper_host": "127.0.0.1", "translation_host": "127.0.0.1", **(cfg or {}),
@@ -111,6 +111,8 @@ class Launch:
         self.ensure = ensure  # ensure_port_free result (None: no free port)
         self.yns = list(yns)
         self.missing = list(missing)
+        self.fails = fails  # servers that do not come up
+        self.procs = MagicMock()
         self.started: list[str] = []
         self.runtime = MagicMock()
         self.saved = MagicMock()
@@ -119,7 +121,7 @@ class Launch:
     def _start(self, name):
         def start(*a, **k):
             self.started.append(name)
-            return True
+            return name not in self.fails
 
         return start
 
@@ -151,7 +153,7 @@ class Launch:
             stack.enter_context(patch.object(yume.utils, "missing_requirements", lambda: self.missing))
             stack.enter_context(patch.object(yume.installers, "install_python_deps", self.installed))
             stack.enter_context(patch("config.save_config", self.saved))
-            launch._launch_inner(self.cfg, MagicMock())
+            launch._launch_inner(self.cfg, self.procs)
         return self
 
 
@@ -159,6 +161,15 @@ def test_launch_starts_translation_then_whisper_then_the_menu():
     r = Launch().go()
     assert r.started == ["llamacpp", "whisper"]
     r.runtime.assert_called_once()
+
+
+def test_a_whisper_that_fails_does_not_leave_the_translator_running():
+    """Back in the menu, llama-server kept its VRAM: the next, smaller Whisper model
+    did not fit either, and "Stop & Return" no longer knew that translator."""
+    r = Launch(fails=("whisper",)).go()
+    assert r.started == ["llamacpp", "whisper"]
+    r.runtime.assert_not_called()
+    r.procs.stop.assert_called_once()
 
 
 @pytest.mark.parametrize(("backend", "started"), [("ollama", ["ollama", "whisper"]), ("lmstudio", ["whisper"])])
@@ -263,6 +274,52 @@ def test_runtime_menu_reports_a_crashed_server():
     procs = FakeProcs([("Whisper", None), ("Translation", 1)])
     procs, called = runtime([], yns=[True], procs=procs)  # stop at once
     assert procs.stopped and called == []
+
+
+def unattended(monkeypatch, procs, ticks):
+    """The runtime menu with stdin at its end, as under nohup; `ticks` act on the servers
+    between two looks. Returns the exit code."""
+    ticks = iter(ticks)
+    drawn = []
+
+    def sleep(seconds):
+        assert seconds >= 1
+        next(ticks)()
+
+    def panel(cfg, bi):
+        drawn.append(1)
+        assert len(drawn) < 5, "the menu spins"
+
+    cfg = {"whisper_host": "127.0.0.1", "whisper_port": 5001, "translation_host": "127.0.0.1", "translation_port": 5000}
+    monkeypatch.setattr("time.sleep", sleep)
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=EOFError))
+    monkeypatch.setattr(rt, "_status_panel", panel)
+    monkeypatch.setattr(rt, "clear", lambda: None)
+    monkeypatch.setattr("yume.menus.cli_server_stats", lambda cfg: None)
+    monkeypatch.setattr("yume.service.request_stop", lambda: pytest.fail("not ours to stop"))
+    with patch.object(sys.stdin, "isatty", return_value=False), pytest.raises(SystemExit) as e:
+        rt.runtime_menu(cfg, procs, "llamacpp")
+    assert drawn == [1]
+    return e.value.code
+
+
+def test_without_a_terminal_the_servers_keep_running(monkeypatch):
+    """`nohup pocket_yume.py launch &`: the menu took its first entry for ever, at
+    full speed, writing the statistics to nohup.out."""
+    procs = FakeProcs([("Translation", None), ("Whisper", None)])
+
+    def ends(i):
+        procs.procs[i][1].poll = lambda: 1
+
+    ticks = [lambda: None, lambda: ends(0), lambda: None, lambda: ends(1)]  # it lives on without the translator
+    assert unattended(monkeypatch, procs, ticks) == 1
+    assert procs.stopped
+
+
+def test_without_a_terminal_servers_run_elsewhere_are_not_waited_for(monkeypatch):
+    procs = FakeProcs()
+    assert unattended(monkeypatch, procs, []) == 0
+    assert not procs.stopped
 
 
 def test_runtime_logs_show_yume_lines_not_health_checks(tmp_path, capsys):

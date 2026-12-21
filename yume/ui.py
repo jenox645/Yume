@@ -285,14 +285,19 @@ def pause(m: str = "Press Enter to continue...") -> None:
         pass
 
 
-def ask_yn(prompt: str, default: bool = True) -> bool:
+# Ctrl+C is not an answer: the three functions below let it through, as ask_arrow
+# does, so the launcher stops what it started and an uninstall removes nothing.
+
+
+def ask_yn(prompt: str, default: bool = True, unattended: bool | None = None) -> bool:
+    """A yes or no question. With no terminal to answer it: `unattended`, or the default."""
     h = "[Y/n]" if default else "[y/N]"
     while True:
         try:
             r = input(f"  {C.GOLD}?{C.RESET}  {prompt} {C.DIM}{h}{C.RESET} ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             print()
-            return default
+            return default if unattended is None else unattended
         if r == "":
             return default
         if r in ("y", "yes"):
@@ -306,7 +311,7 @@ def ask_input(prompt: str, default: str = "") -> str:
     try:
         r = input(f"  {C.GOLD}?{C.RESET}  {prompt}{C.DIM}{h}{C.RESET}: ").strip()
         return r if r else default
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         print()
         return default
 
@@ -334,14 +339,23 @@ def _typed_choice(reply: str, count: int, default: int, allow_back: bool) -> int
     return c if 0 <= c < count else None
 
 
-def ask_choice(prompt: str, options: list, default: int = 0, allow_back: bool = True) -> int:
+def ask_choice(
+    prompt: str, options: list, default: int = 0, allow_back: bool = True, unattended: int | None = None
+) -> int:
     _show_choices(prompt, options, default)
     bh = ", b=back" if allow_back else ""
     while True:
         try:
             r = input(f"  {C.DIM}[1-{len(options)}{bh}, default={default + 1}]: {C.RESET}").strip().lower()
-        except (EOFError, KeyboardInterrupt):
+        except KeyboardInterrupt:
             print()
+            if not allow_back:
+                raise
+            return -1
+        except EOFError:
+            print()
+            if unattended is not None:
+                return unattended
             return -1 if allow_back else default
         c = _typed_choice(r, len(options), default, allow_back)
         if c is not None:
@@ -468,16 +482,19 @@ def _arrow_menu(prompt: str, options: list, sel: int, allow_back: bool, keys) ->
     return -1
 
 
-def ask_arrow(prompt: str, options: list, default: int = 0, allow_back: bool = True) -> int:
+def ask_arrow(
+    prompt: str, options: list, default: int = 0, allow_back: bool = True, unattended: int | None = None
+) -> int:
     """Arrow-key + number-key navigated selection menu.
 
     ↑↓ navigate, 1-9 jump to item, Enter select, Esc go back (-1).
-    Falls back to ask_choice() when stdin is not a TTY or raw mode is unavailable.
+    Falls back to ask_choice() when stdin is not a TTY or raw mode is unavailable;
+    with no one to answer there, the result is `unattended` (else back, or the default).
     """
     if not options:
         return -1
     if not sys.stdin.isatty():  # piped input, CI
-        return ask_choice(prompt, options, default, allow_back)
+        return ask_choice(prompt, options, default, allow_back, unattended)
 
     sel = max(0, min(default, len(options) - 1))
     try:
@@ -486,4 +503,4 @@ def ask_arrow(prompt: str, options: list, default: int = 0, allow_back: bool = T
         _end_line()
         raise
     except Exception:  # no msvcrt / termios, or the terminal refused raw mode
-        return ask_choice(prompt, options, default, allow_back)
+        return ask_choice(prompt, options, default, allow_back, unattended)

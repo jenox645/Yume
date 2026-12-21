@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -128,26 +129,35 @@ def _ffmpeg_names() -> set[str]:
     return {f"{b}.exe" if IS_WIN else b for b in ("ffmpeg", "ffprobe")}
 
 
+def _put_in_tools(folder: str, names: set[str]) -> None:
+    """Move extracted programs into TOOLS_DIR. They are extracted elsewhere first: an
+    extraction cut short would leave half a program that counts as installed."""
+    for n in names:
+        new = Path(folder) / n
+        if new.exists():
+            if not IS_WIN:
+                os.chmod(new, UNIX_EXEC_MODE)
+            new.replace(TOOLS_DIR / n)
+
+
 def _extract_ffmpeg(archive) -> None:
     """Copy ffmpeg and ffprobe, wherever they sit in the archive, into TOOLS_DIR."""
     names = _ffmpeg_names()
-    if archive.suffix == ".zip":
-        with zipfile.ZipFile(archive) as zf:
-            for n in zf.namelist():
-                if os.path.basename(n) in names:
-                    with zf.open(n) as src, open(TOOLS_DIR / os.path.basename(n), "wb") as dst:
-                        shutil.copyfileobj(src, dst)
-    else:
-        with tarfile.open(archive, "r:xz") as tf:
-            for m in tf.getmembers():
-                if m.isfile() and os.path.basename(m.name) in names:
-                    m.name = os.path.basename(m.name)  # flat, and never outside TOOLS_DIR
-                    tf.extract(m, TOOLS_DIR)
+    with tempfile.TemporaryDirectory(dir=TOOLS_DIR) as tmp:
+        if archive.suffix == ".zip":
+            with zipfile.ZipFile(archive) as zf:
+                for n in zf.namelist():
+                    if os.path.basename(n) in names:
+                        with zf.open(n) as src, open(Path(tmp) / os.path.basename(n), "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+        else:
+            with tarfile.open(archive, "r:xz") as tf:
+                for m in tf.getmembers():
+                    if m.isfile() and os.path.basename(m.name) in names:
+                        m.name = os.path.basename(m.name)  # flat, and never outside the folder
+                        tf.extract(m, tmp)
+        _put_in_tools(tmp, names)
     archive.unlink(missing_ok=True)
-    if not IS_WIN:
-        for n in names:
-            if (TOOLS_DIR / n).exists():
-                os.chmod(TOOLS_DIR / n, UNIX_EXEC_MODE)
 
 
 def _ffmpeg_runs() -> bool:
@@ -199,12 +209,11 @@ def _install_deno_exe() -> bool:
     if not _download_verified("deno", zp, "Deno"):
         return False
     try:
-        with zipfile.ZipFile(zp) as zf:
-            safe_extractall(zf, TOOLS_DIR)  # nosec B202 — zip-slip checked inside
+        with tempfile.TemporaryDirectory(dir=TOOLS_DIR) as tmp:
+            with zipfile.ZipFile(zp) as zf:
+                safe_extractall(zf, tmp)  # nosec B202 — zip-slip checked inside
+            _put_in_tools(tmp, {f"deno{EXE}"})
         zp.unlink(missing_ok=True)
-        de = TOOLS_DIR / f"deno{EXE}"
-        if de.exists() and not IS_WIN:
-            os.chmod(de, UNIX_EXEC_MODE)
         success("Deno extracted")
         return True
     except Exception as e:

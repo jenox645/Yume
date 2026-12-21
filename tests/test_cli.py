@@ -51,6 +51,24 @@ def test_unknown_command_fails(capsys):
     assert "Unknown: nonsense" in capsys.readouterr().out
 
 
+def test_leaving_setup_again_halfway_keeps_yume_set_up(tmp_path, monkeypatch):
+    """Ctrl+C or "Abort setup" in "Setup again" left Yume marked as never set up:
+    one-click start then refused to start it."""
+    import json
+
+    import config
+
+    f = tmp_path / "yume_config.json"
+    f.write_text(json.dumps({"first_run_complete": True, "whisper_model": "small"}), encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_FILE", f)
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    wizard = MagicMock(side_effect=KeyboardInterrupt)
+    with patch("yume.setup.setup_wizard", wizard), pytest.raises(KeyboardInterrupt):
+        cli.run_command("setup", [])
+    assert wizard.call_args.kwargs == {"rerun": True}
+    assert config.load_config()["first_run_complete"] is True
+
+
 def test_import_without_a_path_shows_its_usage():
     with patch.object(cli, "config_import") as imp, patch.object(cli, "error") as err:
         with pytest.raises(SystemExit) as e:

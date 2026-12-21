@@ -944,6 +944,7 @@ async function clearBlacklist() {
 // ============================================================================
 
 let statsInterval = null;
+let _listedModel = null;  // the server's model the "Switch to" list was last set to
 
 async function fetchStats() {
   const el = $('statsContent');
@@ -984,7 +985,8 @@ async function fetchStats() {
     opt.textContent = `${s.model_display_name || s.model.split(/[/\\]/).pop()} (custom)`;
     sel.insertBefore(opt, sel.firstChild);
   }
-  sel.value = s.model;
+  // Only when it changed: this runs every 5 s, and put back the model the user had just picked
+  if (_listedModel !== s.model) { sel.value = s.model; _listedModel = s.model; }
   const { settings = {} } = await chrome.storage.local.get(['settings']);
   if (settings.whisperModel !== s.model) await chrome.storage.local.set({ settings: { ...settings, whisperModel: s.model } });
 }
@@ -1003,10 +1005,17 @@ async function switchWhisperModel() {
   flash(statusEl, `Loading ${model}... (first use downloads it)`, '', 0);
   // A switch can take minutes: a second click used to send a second switch
   btn.disabled = true;
+  const elapsed = $('modelSwitchElapsed');
+  const since = Date.now();
+  const tick = setInterval(() => { elapsed.textContent = `${Math.round((Date.now() - since) / 1000)} seconds so far`; }, 1000);
   let r;
   try {
     r = await api({ method: 'POST', path: '/model/switch', body: { model }, timeout: 600000 });
-  } finally { btn.disabled = false; }
+  } finally {
+    btn.disabled = false;
+    clearInterval(tick);
+    elapsed.textContent = '';
+  }
   if (r.ok) {
     flash(statusEl, r.data.status === 'already_loaded' ? `Already using ${model}` : `✓ Switched to ${r.data.model}`, 'success', 5000);
     $('currentWhisperModel').textContent = r.data.model;

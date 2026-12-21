@@ -140,6 +140,10 @@ class SubtitleWindow {
   // window is always inside the viewport.
   _clampToViewport() {
     if (!this.element) return;
+    // Before its stylesheet is loaded the window lies at the end of the page: on a
+    // page taller than the screen it was "brought back" from there to the bottom left
+    // corner, whatever its saved position. The stylesheet's load event calls again.
+    if (window.getComputedStyle(this.element).position !== 'fixed') return;
     const rect = this.element.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return; // not laid out yet
     const margin = 60; // px of the window that must stay visible
@@ -168,6 +172,8 @@ class SubtitleWindow {
     const css = document.createElement('link');
     css.rel = 'stylesheet';
     css.href = chrome.runtime.getURL('css/content.css');
+    // Also after each move in or out of fullscreen, which loads it again
+    css.addEventListener('load', () => this._clampToViewport());
     root.appendChild(css);
 
     this.element = document.createElement('div');

@@ -648,3 +648,20 @@ def test_offer_one_click_uses_one_click_start_wording(capsys):
     out = capsys.readouterr().out
     assert "One-click start" in out and "auto start" not in out.lower()
     assert prompts and "one-click start" in prompts[0].lower() and "auto start" not in prompts[0].lower()
+
+
+def test_ctrl_c_while_choosing_what_to_remove_removes_nothing(monkeypatch, capsys):
+    """After "Are you sure?", Ctrl+C at "Remove Whisper model small?" only meant No
+    to that one: the uninstall went on and deleted the rest."""
+    removed = []
+    monkeypatch.setattr(setup, "header", lambda *a: None)
+    monkeypatch.setattr(setup, "_uninstall_targets", lambda: [])
+    monkeypatch.setattr(setup, "_shared_targets", lambda: [("Whisper model small", Path(__file__))])
+    monkeypatch.setattr(setup, "ask_arrow", lambda *a, **k: 0)
+    monkeypatch.setattr(setup, "_ask_torch", lambda: [])
+    monkeypatch.setattr(setup, "_remove_data", lambda dirs: removed.append("data"))
+    monkeypatch.setattr(setup, "_remove_packages", lambda packages: removed.append("packages"))
+    monkeypatch.setattr(setup, "pause", lambda *a: None)
+    with patch("builtins.input", side_effect=["y", KeyboardInterrupt]), pytest.raises(KeyboardInterrupt):
+        setup.uninstall_yume()
+    assert removed == []
