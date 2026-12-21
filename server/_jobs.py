@@ -168,6 +168,14 @@ class JobManager:
             self.jobs.clear()
             self.by_key.clear()
 
+    def delete_video(self, video_key):
+        """Delete a video from the cache, and its jobs: a finished one would be used again,
+        with the lines just deleted. A page still showing it recreates its job."""
+        with self.lock:
+            for job in [j for j in self.jobs.values() if j.video_key == video_key]:
+                self._remove_locked(job.id)
+        _state.store.delete_video(video_key)
+
     def stats(self):
         with self.lock:
             return {

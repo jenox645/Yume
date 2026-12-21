@@ -623,7 +623,7 @@ test('Disable stops the session', async () => {
   assert.equal((await toTab({ action: 'GET_STATUS' })).active, false);
 });
 
-test('YouTube: a video still playing in the corner of the home page starts no job for the home page', async () => {
+test('YouTube: the home page starts no job with a video in its corner, and the next video is followed', async () => {
   // Nothing reaches YouTube: its address, with a plain page and one video on it
   const wav = silentWav(60);
   await context.route('https://www.youtube.com/**', (route) => route.fulfill(route.request().url().endsWith('/media.wav')
@@ -642,13 +642,21 @@ test('YouTube: a video still playing in the corner of the home page starts no jo
     await yt.waitForFunction(() => document.querySelector('video').readyState >= 1);
     assert.equal((await send('TOGGLE_SUBTITLES')).active, true);
     await until('the job of the video', () => urls().length === 1);
-    await yt.evaluate(() => { history.pushState({}, '', '/'); document.title = 'YouTube'; });  // the video plays on
-    const ended = await until('the end of the session', async () => {
-      const st = await send('GET_STATUS');
-      return urls().length > 1 || !st.active ? st : null;
-    });
+    // The title changes after the address, as on YouTube: the restart comes 1.5 s after the
+    // address was seen (within 1 s), or at the new title if that is later
+    const go = async (url, title) => {
+      await yt.evaluate((url) => history.pushState({}, '', url), url);
+      await yt.waitForTimeout(1200);
+      await yt.evaluate((title) => { document.title = title; }, title);
+    };
+    await go('/', 'YouTube');  // the video plays on
+    await yt.waitForTimeout(2500);
     assert.deepEqual(urls(), ['https://www.youtube.com/watch?v=aaaaaaaaaaa']);
-    assert.match(ended.error, /No video found.*open a video/);
+    const resting = await send('GET_STATUS');
+    assert.deepEqual([resting.active, resting.error], [true, '']);
+    await go('/watch?v=bbbbbbbbbbb', 'Next - YouTube');
+    await until('the job of the next video', () => urls().length === 2);
+    assert.equal(urls()[1], 'https://www.youtube.com/watch?v=bbbbbbbbbbb');
   } finally {
     await yt.close();
     await context.unroute('https://www.youtube.com/**');

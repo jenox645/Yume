@@ -32,7 +32,7 @@ Light and dark, and a terminal for everything else.
   <img src="docs/images/popup-dark.png" alt="The Yume popup in its dark theme" width="240">
 </p>
 
-<img src="docs/images/terminal.png" alt="The Yume terminal menu: Start Yume, Auto start, Status, Health check and more" width="100%">
+<img src="docs/images/terminal.png" alt="The Yume terminal menu: Start Yume, One-click start, Status, Health check and more" width="100%">
 
 ## Get started
 

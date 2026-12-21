@@ -149,12 +149,17 @@
   async function restart(reason, streamUrl = '') {
     if (!state.active) return;
     if (state.session) state.session.stop();
+    const rest = youtubeListPage();  // still on, with nothing to show: the next video starts them again
     if (state.window) {
       state.window.isPlaying = false;
       state.window.hadLine = false;
-      state.window.updateStatus(reason, 'loading');
+      state.window.updateStatus(rest ? '' : reason, 'loading');
     }
     state.video = null;
+    if (rest) {
+      startSeq++;  // a start() waiting for the last page's video must not take the one in the corner
+      return;
+    }
     try { await start({ patient: true, streamUrl }); } catch (e) {
       state.active = false;
       state.error = e.message;
@@ -190,7 +195,7 @@
       // blank until the restart below (1.5-4 s later)
       state.window.isPlaying = false;
       state.window.hadLine = false;
-      state.window.updateStatus('Loading subtitles for the new video...', 'loading');
+      state.window.updateStatus(youtubeListPage() ? '' : 'Loading subtitles for the new video...', 'loading');
     }
     // Give the page a moment to swap the video source before reading its
     // duration, and its title: the job takes the title (translation context,

@@ -330,7 +330,7 @@ def _then_pause(fn):
 # (label, description, handler); a handler returning a dict replaces the config
 MAIN_MENU = [
     ("Start Yume", "servers and live menu", _launch),
-    ("One-click start", "let Turn subtitles on start and stop Yume from your browser", _one_click_start),
+    ("One-click start", "start and stop Yume from your browser", _one_click_start),
     ("Status", "hardware, tools, ports", _then_pause(_status)),
     ("Health check", "test everything end to end", _then_pause(_health)),
     ("Settings", "models, translation, addresses", _settings),

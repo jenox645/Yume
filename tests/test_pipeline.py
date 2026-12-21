@@ -840,6 +840,26 @@ def test_library_export_shows_cached_translations_as_a_live_job_does(pipeline):
     assert n == 1 and "In the province" in srt and "IN THE PROVINCE" not in srt
 
 
+def test_library_export_leaves_out_the_junk_a_live_job_leaves_out(pipeline):
+    store = _state.store
+    store.put_video("junk", "u", "t", 30.0, [[0.0, 30.0]])
+    store.put_transcript("junk", "ja", "m", 0.0, 30.0, [_raw(1.0, 2.0, "今日はとてもいい天気です")])
+    store.put_translation("ja", "English", "old-model", "今日はとてもいい天気です", "{")  # cached before is_junk_reply
+    srt, n = _export.library_export("junk", "ja", "m", "English")
+    assert n == 1 and "{" not in srt
+
+
+def test_a_video_deleted_from_history_is_heard_again(pipeline):
+    # Its finished job stayed, and gave back the lines the user had just deleted
+    first = pipeline.jobs.create(PARAMS)
+    other = pipeline.jobs.create({**PARAMS, "video_id": "other"})
+    _run(pipeline.jobs, first)
+    pipeline.jobs.delete_video(first.video_key)
+    assert _state.store.get_transcripts(first.video_key, "ja", first.model) == {}
+    assert pipeline.jobs.get(first.id) is None and pipeline.jobs.get(other.id) is other
+    assert pipeline.jobs.create(PARAMS) is not first
+
+
 def test_library_export_shows_a_long_line_heard_by_both_regions_once(pipeline):
     store = _state.store
     store.put_video("long", "https://x", "t", 50.0, [[0.0, 20.4], [20.4, 50.0]])

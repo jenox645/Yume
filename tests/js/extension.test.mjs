@@ -501,7 +501,8 @@ test('after a navigation to a page without a video, Yume still says so', async (
   vm.runInContext(readFileSync(new URL('content.js', ROOT), 'utf8'), ctx);
   await new Promise((resolve) => { onMessage[0]({ action: 'TOGGLE_SUBTITLES' }, {}, resolve); });
   videos = [{ readyState: 0, getBoundingClientRect: () => ({ width: 320, height: 180 }) }];  // a preview
-  ctx.window.location = { href: 'https://www.youtube.com/', hostname: 'www.youtube.com', pathname: '/', search: '' };
+  // Not a list page: there Yume rests until the next video (tests/e2e)
+  ctx.window.location = { href: 'https://www.youtube.com/account', hostname: 'www.youtube.com', pathname: '/account', search: '' };
   listeners['yt-navigate-finish'].forEach((fn) => fn());
   ctx.document.title = 'YouTube';
   for (let i = 0; i < 30; i++) { timers.splice(0).forEach((f) => f()); await new Promise((r) => setImmediate(r)); }

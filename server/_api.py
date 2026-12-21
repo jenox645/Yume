@@ -464,7 +464,7 @@ def library_delete():
     video_key = str(_json_body().get("video_key") or "")
     if not video_key:
         return jsonify({"error": "video_key is required"}), 400
-    _state.store.delete_video(video_key)
+    _state.jobs.delete_video(video_key)
     return jsonify({"success": True})
 
 

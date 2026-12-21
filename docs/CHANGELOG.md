@@ -20,6 +20,8 @@
 - **One-click start** works again after the computer was shut down with Yume running, Yume no longer stops when a computer wakes in the middle of a video, and Stop works right after Start.
 - **The terminal keeps what is yours:** Ctrl+C at a question cancels instead of accepting; leaving "Setup again" halfway no longer turns off one-click start; a config file Yume cannot read is kept as `yume_config.json.broken`; files saved with a byte order mark are read; an interrupted FFmpeg or Deno install no longer counts as installed; a failed Whisper start also stops the translator, which kept its graphics memory; `launch` without a terminal keeps the servers running and downloads nothing unasked.
 - **Stopping Yume leaves other programs' Deno alone:** `yume stop` killed any Deno process on port 4416, the PO-token helper's port. Yume now starts its helper by its full path and only stops a Deno whose command line has it. Found by Greptile.
+- **YouTube's list pages keep subtitles on:** going back to the home page, a search or a channel turned them off with "No video found on this page". Yume now waits there, shows nothing, and follows the next video you open. Other sites still say it.
+- **History:** deleting a video also drops the lines the server still held, so it is heard again instead of coming back as it was; an export leaves out the broken translations the player already hides.
 
 ### v0.3.0
 
