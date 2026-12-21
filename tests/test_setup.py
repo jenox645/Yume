@@ -519,3 +519,132 @@ def test_uninstall_choices(choice, data, pip):
     ):
         setup.uninstall_yume()
     assert remove_data.called is data and remove_packages.called is pip
+
+
+def test_windows_youtube_auth_prefers_deno_and_warns_about_locked_cookies(capsys):
+    asked = []
+
+    def arrow(prompt, options, default=0, **kw):
+        asked.append((prompt, options, default))
+        return 0 if len(asked) == 1 else default
+
+    cfg = {"youtube_auth_method": "cookies", "cookies_browser": "chrome"}
+    with patch.object(setup, "IS_WIN", True), patch.object(setup, "ask_arrow", side_effect=arrow):
+        setup._choose_youtube_auth(cfg)
+    out = capsys.readouterr().out.lower()
+    assert "windows" in out and "lock" in out and "open" in out
+    auth_opts, auth_default = asked[0][1], asked[0][2]
+    assert auth_default == 1 and "recommended" in auth_opts[1][0].lower()
+    assert "recommended" not in auth_opts[0][0].lower()
+    # If the user still chooses browser cookies, Windows does not preselect Chrome/Edge/Brave
+    browser_opts, browser_default = asked[1][1], asked[1][2]
+    assert browser_opts[browser_default][0].lower() == "firefox"
+    assert cfg["cookies_browser"] == "firefox"
+
+
+def test_youtube_auth_keeps_saved_choice_as_default_on_rerun():
+    asked = []
+
+    def arrow(prompt, options, default=0, **kw):
+        asked.append((prompt, options, default))
+        return default
+
+    # Windows rerun with saved browser cookies keeps cookies + saved browser as default
+    cfg_win = {"youtube_auth_method": "cookies", "cookies_browser": "edge"}
+    with patch.object(setup, "IS_WIN", True), patch.object(setup, "ask_arrow", side_effect=arrow):
+        setup._choose_youtube_auth(cfg_win, rerun=True)
+    assert asked[0][2] == 0
+    assert asked[1][1][asked[1][2]][0].lower() == "edge"
+
+    # Non-Windows rerun with saved Deno keeps Deno as default
+    asked.clear()
+    cfg_lin = {"youtube_auth_method": "deno"}
+    with (
+        patch.object(setup, "IS_WIN", False),
+        patch.object(setup, "ask_arrow", side_effect=arrow),
+        patch.object(setup, "_install_with_retry", return_value=True),
+    ):
+        setup._choose_youtube_auth(cfg_lin, rerun=True)
+    assert asked[0][2] == 1
+
+
+def test_extension_guide_notes_firefox_temporary_addons_vanish_on_close(capsys):
+    with patch.object(setup, "ask_yn", return_value=False):
+        setup._extension_guide()
+    out = capsys.readouterr().out.lower()
+    assert "firefox" in out and "temporary" in out and "close" in out
+
+
+def test_fetch_whisper_drives_spinner_on_download_and_failure():
+    events = []
+
+    class FakeSpin:
+        def __init__(self, name, doing="", expected=30):
+            events.append(("init", name, doing))
+
+        def start(self):
+            events.append(("start",))
+            return self
+
+        def finish(self, outcome):
+            events.append(("finish", outcome))
+
+    with (
+        patch("yume.servers.resolve_whisper_device", return_value=("cuda", "int8")),
+        patch.dict(sys.modules, {"faster_whisper": MagicMock(download_model=MagicMock())}),
+        patch.object(setup, "Spinner", FakeSpin),
+        patch.object(setup, "info"),
+    ):
+        setup._fetch_whisper({"whisper_model": "small"})
+    assert ("start",) in events and ("finish", "ok") in events
+
+    events.clear()
+    with (
+        patch("yume.servers.resolve_whisper_device", return_value=("cuda", "int8")),
+        patch.dict(sys.modules, {"faster_whisper": MagicMock(download_model=MagicMock(side_effect=OSError("net")))}),
+        patch.object(setup, "Spinner", FakeSpin),
+        patch.object(setup, "info"),
+        patch.object(setup, "warn") as warned,
+    ):
+        setup._fetch_whisper({"whisper_model": "small"})
+    assert ("start",) in events and ("finish", "failed") in events
+    warned.assert_called_once()
+
+
+def _step_numbers(text: str) -> list[int]:
+    import re
+    from yume.ui import ANSI_ESCAPE_RE
+
+    clean = ANSI_ESCAPE_RE.sub("", text)
+    return [int(n) for n in re.findall(r"(?m)^  (\d+)  \S", clean)]
+
+
+def test_setup_step_numbers_are_sequential_when_nothing_is_missing(capsys):
+    Wizard(NVIDIA_6GB).run({"translation_backend": "llamacpp"})
+    assert _step_numbers(capsys.readouterr().out) == [1, 2, 3]
+
+
+def test_setup_step_numbers_are_sequential_when_installing(capsys):
+    w = Wizard(NVIDIA_6GB, tools=(), gguf=False)
+    w.arrows = [2, 0, 0]  # auth: skip; mode: install all; model: HuggingFace
+    w.run({})
+    assert _step_numbers(capsys.readouterr().out) == [1, 2, 3, 4, 5, 6]
+
+    # Only the translation model missing: no empty Installing step
+    w2 = Wizard(NVIDIA_6GB, gguf=False)
+    w2.arrows = [2, 0, 0]
+    w2.run({})
+    assert _step_numbers(capsys.readouterr().out) == [1, 2, 3, 4, 5]
+
+
+def test_offer_one_click_uses_one_click_start_wording(capsys):
+    prompts = []
+    with (
+        patch("yume.native_host.registered_browsers", return_value=[]),
+        patch("yume.native_host.register", return_value=["chrome"]),
+        patch.object(setup, "ask_yn", side_effect=lambda q, d=True: prompts.append(q) or True),
+    ):
+        setup._offer_one_click()
+    out = capsys.readouterr().out
+    assert "One-click start" in out and "auto start" not in out.lower()
+    assert prompts and "one-click start" in prompts[0].lower() and "auto start" not in prompts[0].lower()

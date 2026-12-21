@@ -2,6 +2,13 @@
 
 ### Unreleased
 
+- **The popup says what the server is doing:** under the name it now reads Offline, Starting, Loading speech model, Ready with subtitles off, or Ready with the translator offline, instead of "Asleep" for all of them. The Models tab writes GPU (CUDA) and llama.cpp instead of internal names.
+- **Progress without hovering:** "Listening 2/8" stays visible over the video while Yume works. Before, it only showed with the pointer on the subtitles.
+- **Vertical subtitles can be moved and closed:** a small bar appears on hover, and the popup says when the source language does not allow the vertical style.
+- **Smaller popup fixes:** Timing says which way is earlier and later, also to screen readers; a warning shows when every subtitle line is off; a History export says which language it saved.
+- **YouTube on Windows:** a first Setup recommends the Deno helper, because Chrome, Edge and Brave lock their cookies while they are open. A choice you saved is kept. The guide says Firefox drops temporary add-ons when it closes.
+- **Downloads that look alive:** fetching a Whisper model in Setup, or switching models in the terminal, shows a moving line with the seconds. Setup's steps count 1, 2, 3 without skipping.
+- **One name for one-click start:** the terminal called it "Auto start" in some places. The `autostart` command is unchanged.
 - **Stopping Yume leaves other programs' Deno alone:** `yume stop` killed any Deno process on port 4416, the PO-token helper's port. Yume now starts its helper by its full path and only stops a Deno whose command line has it. Found by Greptile.
 
 ### v0.3.0

@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import sys
+import threading
+import time
 import unicodedata
 
 from yume.constants import IS_WIN
@@ -124,13 +126,17 @@ BAR_CELLS = 20
 class Spinner:
     """One line with a progress bar, driven from outside: tick(elapsed) while
     waiting, then finish(). A server gives no percentage, so the bar follows the
-    time it usually takes and stops short of full until it is really ready."""
+    time it usually takes and stops short of full until it is really ready.
+    Call start() when a blocking call has no loop to tick from."""
 
     def __init__(self, name: str, doing: str = "", expected: float = 30):
         self.name = name
         self.doing = doing
         self.expected = expected
         self.elapsed = 0
+        self._stop: threading.Event | None = None
+        self._thread: threading.Thread | None = None
+        self._started: float | None = None
 
     def _line(self, filled: int, note: str, tone: str = "") -> None:
         bar = "#" * filled + "-" * (BAR_CELLS - filled)
@@ -142,8 +148,37 @@ class Spinner:
         filled = min(BAR_CELLS - 1, int(BAR_CELLS * elapsed / self.expected))
         self._line(filled, f"{self.doing} {self.elapsed} s".strip(), C.DIM)
 
+    def start(self, interval: float = 0.5) -> Spinner:
+        """Tick this spinner on a background thread until finish() is called."""
+        self.stop()
+        self._stop = threading.Event()
+        self._started = time.monotonic()
+        self.tick(0)
+
+        def _beat() -> None:
+            stop, started = self._stop, self._started
+            while stop is not None and started is not None and not stop.wait(interval):
+                self.tick(time.monotonic() - started)
+
+        self._thread = threading.Thread(target=_beat, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        """Stop the background ticker thread without writing a final line."""
+        if self._stop is not None:
+            self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        if self._started is not None:
+            self.elapsed = int(time.monotonic() - self._started)
+        self._stop = None
+        self._thread = None
+        self._started = None
+
     def finish(self, outcome: str) -> None:
         """outcome: "ok", "timeout", "failed" or "cancelled"."""
+        self.stop()
         if outcome == "ok":
             self._line(BAR_CELLS, f"ready in {self.elapsed} s", C.GREEN)
         else:

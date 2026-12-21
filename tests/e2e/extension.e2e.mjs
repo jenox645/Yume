@@ -268,7 +268,7 @@ test('the popup shows both servers up', async () => {
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html`);
   await popup.waitForFunction(() => document.getElementById('whisperStatus').className.includes('connected'));
-  assert.equal(await popup.textContent('#whisperInfo'), 'cpu | fake-whisper');
+  assert.equal(await popup.textContent('#whisperInfo'), 'CPU | fake-whisper');
   await popup.waitForFunction(() => document.getElementById('translationStatus').className.includes('connected'));
   assert.equal(await popup.isVisible('#serverHint'), false);
   await popup.close();

@@ -489,21 +489,50 @@ test('after a navigation to a page without a video, Yume still says so', async (
 // The popup's settings form against fake controls (ids, min/max as in popup.html)
 function loadPopup({ onMessage = listener } = {}) {
   const controls = {};
-  const control = (id, init = {}) => (controls[id] ??= { value: '', checked: false, min: '', max: '', style: {}, ...init });
+  const control = (id, init = {}) => {
+    if (controls[id]) return Object.assign(controls[id], init);
+    const handlers = {};
+    const attrs = {};
+    const classes = new Set();
+    return (controls[id] = {
+      value: '', checked: false, min: '', max: '', textContent: '', className: '', style: {}, dataset: {},
+      attrs,
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      addEventListener(ev, fn) { (handlers[ev] ||= []).push(fn); },
+      dispatch(ev, e = {}) { for (const fn of handlers[ev] || []) fn(e); },
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, on = !classes.has(c)) => (on ? (classes.add(c), true) : (classes.delete(c), false)),
+        contains: (c) => classes.has(c) || String(controls[id].className || '').split(/\s+/).includes(c),
+      },
+      ...init,
+    });
+  };
   let stored = {};
   const ctx = vm.createContext({
     console: { log: noop, warn: noop, error: noop },
     chrome: {
       runtime: { sendMessage: noop, onMessage, getManifest: () => ({ version: '0' }) },
-      storage: { local: { get: async () => ({ settings: stored }), set: async (o) => { stored = o.settings; } } },
+      storage: {
+        local: {
+          get: async (_k, cb) => { const r = { settings: stored }; cb?.(r); return r; },
+          set: async (o) => { if ('settings' in o) stored = o.settings; },
+        },
+      },
     },
-    document: { addEventListener: noop, getElementById: (id) => control(id), querySelectorAll: () => [] },
+    document: {
+      documentElement: { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } },
+      addEventListener: noop, getElementById: (id) => control(id), querySelectorAll: () => [],
+    },
     setInterval: noop, clearInterval: noop, setTimeout, clearTimeout, URL,
   });
   vm.runInContext(readFileSync(new URL('../popup.js', ROOT), 'utf8'), ctx);
   control('glassBlur', { min: '0', max: '40' });
   control('glassRadius', { min: '0', max: '40' });
   control('originalFontSize', { min: '12', max: '36' });
+  control('timingOffset', { min: '-30', max: '30' });
   control('showRomaji', { closest: () => null });
   return { ctx, controls, stored: () => stored, setStored: (s) => { stored = s; } };
 }
@@ -1185,4 +1214,293 @@ test('translation-only viewers get Translating..., never an empty box or prematu
   assert.equal(parts['.subtitle-status'].style.display, 'block');
   assert.equal(parts['.subtitle-status'].textContent, 'Translating...');
   assert.equal(win.element.dataset.empty, 'false');
+});
+
+// Parse top-level CSS rules (comments and @keyframes/@media headers stripped enough for selector checks)
+function parseCssRules(file) {
+  const raw = readFileSync(new URL(file, ROOT), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  for (const [, sel, body] of raw.matchAll(/([^{}@][^{}]*?)\{([^{}]*)\}/g)) {
+    const selectors = sel.split(',').map((s) => s.trim()).filter(Boolean);
+    rules.push({ selectors, body: body.trim() });
+  }
+  return rules;
+}
+
+test('item 7: active progress badge stays visible without hover, never covers text, and keeps empty windows transparent', () => {
+  const rules = parseCssRules('../css/content.css');
+  // No :not(:hover) rule may hide .chunk-badge or any ancestor (.subtitle-window, .subtitle-header, .subtitle-controls)
+  const hidesBadgeOnIdle = rules.filter(({ selectors, body }) => (
+    /opacity\s*:\s*0\b|display\s*:\s*none\b/.test(body) &&
+    selectors.some((s) => s.includes(':not(:hover)') &&
+      (/(?:^|\s)\.(subtitle-header|subtitle-controls|chunk-badge)$/.test(s) || /^\.subtitle-window[^\s]*$/.test(s)))
+  ));
+  assert.deepEqual(hidesBadgeOnIdle, []);
+
+  // Meanwhile title and control buttons still hide when idle, and data-empty stays transparent
+  const hidesChromeOnIdle = rules.some(({ selectors, body }) => (
+    /opacity\s*:\s*0\b/.test(body) &&
+    selectors.some((s) => s.includes(':not(:hover)') && s.includes('.subtitle-title')) &&
+    selectors.some((s) => s.includes(':not(:hover)') && s.includes('.control-btn'))
+  ));
+  assert.equal(hidesChromeOnIdle, true);
+  const emptyTransparent = rules.some(({ selectors, body }) => (
+    selectors.some((s) => s.includes('[data-empty="true"]:not(:hover)')) &&
+    /background\s*:\s*transparent\s*!important/.test(body)
+  ));
+  assert.equal(emptyTransparent, true);
+
+  // Active badge while waiting between cues never turns data-empty false
+  const { ctx } = load('subtitle-window.js');
+  const el = () => ({ style: {}, textContent: '', title: '', className: '', classList: { contains: () => false, remove: noop, add: noop } });
+  const parts = {};
+  const win = Object.assign(Object.create(ctx.SubtitleWindow.prototype), {
+    settings: {}, isPlaying: false, element: { dataset: {}, querySelector: (s) => (parts[s] ??= el()) },
+  });
+  win.updateStatus('', 'info');
+  win.updateSubtitle('', '', '');
+  win.updateChunkProgress({ done: 2, total: 8, status: 'transcribing' });
+  assert.equal(parts['.chunk-badge'].textContent, 'Listening 2/8');
+  assert.equal(parts['.chunk-badge'].style.display, '');
+  assert.equal(win.element.dataset.empty, 'true');
+});
+
+test('item 9: #yumeState combines server readiness with tab state without claiming more than is known', async () => {
+  let healthResp = { ok: false, status: 0, data: { error: 'Not reachable' } };
+  let trResp = { ok: false, status: 0, data: {} };
+  let svcResp = { ok: false, unavailable: true };
+  let apiCalls = 0;
+  const { ctx, controls } = loadPopup();
+  ctx.chrome.runtime.sendMessage = (msg, cb) => {
+    if (msg.type === 'YUME') { cb(svcResp); return; }
+    apiCalls++;
+    cb(msg.request.path === '/health' ? healthResp : trResp);
+  };
+
+  // Before /health has been checked, subtitles off stays Asleep (never guesses Ready or Offline)
+  ctx.updateToggleButton(false);
+  assert.equal(controls.yumeState.textContent, 'Asleep');
+
+  // Offline
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Offline');
+  assert.equal(apiCalls, 1);  // only /health when Whisper is down
+
+  // Helper starting, /health not answering yet: says Starting..., not Loading speech model...
+  svcResp = { ok: true, state: 'starting', message: 'Starting...' };
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Starting...');
+
+  // Whisper loading model
+  healthResp = { ok: false, status: 503, data: { status: 'loading' } };
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Loading speech model...');
+
+  // Whisper model failed to load
+  healthResp = { ok: false, status: 500, data: { status: 'error', error: 'OOM' } };
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Model failed to load');
+
+  // Whisper ready, but translator is down: does not claim full Ready — subtitles off
+  healthResp = { ok: true, status: 200, data: { status: 'ready', device: 'cuda', model: 'small' } };
+  trResp = { ok: true, status: 200, data: { up: false, backend: 'llamacpp', address: '127.0.0.1:5000' } };
+  await ctx.checkServers();
+  assert.notEqual(controls.yumeState.textContent, 'Ready — subtitles off');
+  assert.match(controls.yumeState.textContent, /translator offline/i);
+
+  // The translator check itself failed: nothing is known about it, so nothing is claimed
+  trResp = { ok: false, status: 0, data: { error: 'timeout' } };
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Ready — subtitles off');
+
+  // Both ready, subtitles off
+  trResp = { ok: true, status: 200, data: { up: true, backend: 'llamacpp', address: '127.0.0.1:5000' } };
+  const beforeReadyCalls = apiCalls;
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Ready — subtitles off');
+  assert.equal(apiCalls - beforeReadyCalls, 2);  // reuses only /health + /translation/health
+
+  // Busy and listening states
+  ctx.showYumeState('busy');
+  assert.equal(controls.yumeState.textContent, 'Waking up');
+  ctx.updateToggleButton(true);
+  assert.equal(controls.yumeState.textContent, 'Listening to this tab');
+  ctx.updateToggleButton(false);
+  assert.equal(controls.yumeState.textContent, 'Ready — subtitles off');
+});
+
+test('item 9: Models tab humanizes device and backend jargon and points errors to logs/whisper_server.log', () => {
+  const { ctx } = loadPopup();
+  assert.equal(ctx.whisperView({ status: 'ready', device: 'cuda', model: 'large-v3-turbo' }).text, 'GPU (CUDA) | large-v3-turbo');
+  assert.equal(ctx.whisperView({ status: 'ready', device: 'vulkan', model: 'small' }).text, 'GPU (Vulkan) | small');
+  assert.equal(ctx.whisperView({ status: 'ready', device: 'cpu', model: 'base' }).text, 'CPU | base');
+  const errText = ctx.whisperView({ status: 'error' }).text;
+  assert.match(errText, /logs\/whisper_server\.log/);
+  assert.match(errText, /View Logs/);
+  const trText = ctx.translationView({ up: true, backend: 'llamacpp', address: '127.0.0.1:5000' }, 'ready').text;
+  assert.doesNotMatch(trText, /\bllamacpp\b/);
+  assert.match(trText, /llama\.cpp/i);
+});
+
+test('item 12: Timing shows direction hint and updates aria-valuetext in plain seconds', async () => {
+  const html = readFileSync(new URL('../popup.html', ROOT), 'utf8');
+  assert.match(html, /(?:&minus;|−)\s*earlier\s*(?:&middot;|·)\s*\+\s*later/);
+  assert.match(html, /id="timingOffset"[^>]*aria-valuetext="0\.0 seconds, on time"/);
+
+  const { ctx, controls, setStored } = loadPopup();
+  controls.timingOffset.min = '-30';
+  controls.timingOffset.max = '30';
+  ctx.setupEventListeners();
+  await ctx.loadSettings();
+  assert.equal(controls.timingOffset.getAttribute('aria-valuetext'), '0.0 seconds, on time');
+
+  controls.timingOffset.value = '10';
+  controls.timingOffset.dispatch('input');
+  assert.equal(controls.timingOffsetVal.value, '1.0');
+  assert.equal(controls.timingOffset.getAttribute('aria-valuetext'), '+1.0 seconds, later');
+
+  controls.timingOffsetVal.value = '-1.5';
+  controls.timingOffsetVal.dispatch('input');
+  assert.equal(String(controls.timingOffset.value), '-15');
+  assert.equal(controls.timingOffset.getAttribute('aria-valuetext'), '-1.5 seconds, earlier');
+
+  setStored({ timingOffset: 5 });
+  await ctx.loadSettings();
+  assert.equal(controls.timingOffset.getAttribute('aria-valuetext'), '+0.5 seconds, later');
+});
+
+test('item 13: vertical subtitles keep a hover-revealed drag/close bar and hint when source language cannot use vertical', async () => {
+  const rules = parseCssRules('../css/content.css');
+  // Vertical mode must not display:none .subtitle-header or .close-btn, and must allow dragged positioning
+  const hidesVerticalHeader = rules.some(({ selectors, body }) => (
+    /display\s*:\s*none\b/.test(body) &&
+    selectors.some((s) => s.includes('vertical') && /\.(subtitle-header|close-btn)\s*$/.test(s))
+  ));
+  assert.equal(hidesVerticalHeader, false);
+  const locksDraggedVertical = rules.some(({ selectors, body }) => (
+    /right\s*:\s*24px\s*!important/.test(body) &&
+    selectors.some((s) => s.includes('[data-look="vertical"]') && !s.includes(':not([data-dragged'))
+  ));
+  assert.equal(locksDraggedVertical, false);
+
+  // Dragging in vertical mode moves the box without clobbering horizontal windowPosition, and chosenLook stays ja/zh only
+  const { ctx: wCtx } = load('subtitle-window.js');
+  let savedPos = null;
+  wCtx.chrome.storage.local.set = (o) => { if (o.windowPosition) savedPos = o.windowPosition; };
+  wCtx.window.getSelection = () => null;
+  wCtx.window.innerWidth = 1280;
+  wCtx.window.innerHeight = 720;
+  const win = Object.assign(Object.create(wCtx.SubtitleWindow.prototype), {
+    settings: { subtitleStyle: 'plain', sourceLanguage: 'ja' },
+    isDragging: false, dragOffset: { x: 0, y: 0 },
+    element: {
+      dataset: {}, style: { left: '40px', top: '500px', bottom: 'auto', right: 'auto' },
+      offsetLeft: 1100, offsetTop: 72,
+      getBoundingClientRect: () => ({ left: 900, top: 120, width: 90, height: 300 }),
+      querySelector: () => null,
+    },
+  });
+  win.applyCustomStyles();
+  win.settings = { subtitleStyle: 'vertical', sourceLanguage: 'ja' };
+  win.applyCustomStyles();
+  assert.equal(win.element.dataset.look, 'vertical');
+  win.startDrag({ clientX: 1120, clientY: 80, target: { closest: () => null } });
+  win.drag({ clientX: 920, clientY: 128, preventDefault: noop });
+  win.stopDrag();
+  assert.equal(win.element.dataset.dragged, 'true');
+  assert.equal(win.element.style.left, '900px');
+  assert.equal(savedPos, null);  // horizontal windowPosition untouched
+
+  win.settings = { subtitleStyle: 'plain', sourceLanguage: 'ja' };
+  win.applyCustomStyles();
+  assert.equal(win.element.dataset.dragged, undefined);
+  assert.equal(win.element.style.left, '40px');
+  assert.equal(wCtx.chosenLook({ subtitleStyle: 'vertical', sourceLanguage: 'auto' }), 'plain');
+
+  // Popup hints when vertical is selected with a non-ja/zh source language
+  const { ctx, controls } = loadPopup();
+  ctx.populateFontDropdowns = noop;
+  ctx.setupEventListeners();
+  await ctx.loadSettings();
+  assert.equal(controls.verticalHint.style.display, 'none');
+
+  controls.subtitleStyle.value = 'vertical';
+  controls.sourceLanguage.value = 'auto';
+  controls.subtitleStyle.dispatch('change');
+  assert.equal(controls.verticalHint.style.display, '');
+  assert.match(controls.verticalHint.textContent, /Japanese or Chinese.*Watch/i);
+
+  controls.sourceLanguage.value = 'ja';
+  controls.sourceLanguage.dispatch('change');
+  assert.equal(controls.verticalHint.style.display, 'none');
+
+  controls.sourceLanguage.value = 'zh';
+  controls.sourceLanguage.dispatch('change');
+  assert.equal(controls.verticalHint.style.display, 'none');
+
+  controls.sourceLanguage.value = 'ko';
+  controls.sourceLanguage.dispatch('change');
+  assert.equal(controls.verticalHint.style.display, '');
+});
+
+test('item 15: warns when all subtitle lines are turned off and clears when one is re-enabled', async () => {
+  const { ctx, controls } = loadPopup();
+  const statusEl = ctx.document.getElementById('statusMessage');
+  ctx.populateFontDropdowns = noop;
+  ctx.setupEventListeners();
+  await ctx.loadSettings();
+  assert.equal(statusEl.textContent, '');
+
+  controls.showOriginal.checked = false;
+  controls.showOriginal.dispatch('change');
+  assert.equal(statusEl.textContent, '');  // Translation is still on
+
+  controls.showEnglish.checked = false;
+  controls.showEnglish.dispatch('change');
+  assert.match(statusEl.textContent, /All subtitle lines are off/);
+
+  controls.showRomaji.checked = true;
+  controls.showRomaji.dispatch('change');
+  assert.equal(statusEl.textContent, '');
+
+  // Switching From to English hides Reading, leaving zero visible lines checked again
+  controls.sourceLanguage.value = 'en';
+  controls.sourceLanguage.dispatch('change');
+  assert.match(statusEl.textContent, /All subtitle lines are off/);
+
+  controls.showOriginal.checked = true;
+  controls.showOriginal.dispatch('change');
+  assert.equal(statusEl.textContent, '');
+});
+
+test('item 15: History SRT export confirms exported language in a toast without extra server calls', async () => {
+  const { ctx, setStored } = loadPopup();
+  const calls = [];
+  const toasts = [];
+  const downloads = [];
+  ctx.chrome.runtime.sendMessage = (msg, cb) => {
+    calls.push(msg.request);
+    cb({ ok: true, status: 200, data: { content: '1\n00:00:01,000 --> 00:00:02,000\nこんにちは\nBonjour\n', count: 1, format: 'srt' } });
+  };
+  ctx.downloadText = (content, name) => downloads.push([name, content]);
+  ctx.showToast = (message, type) => toasts.push([message, type]);
+
+  setStored({ targetLanguage: 'French', showEnglish: true });
+  await ctx.exportHistoryEntry({ video_key: 'yt:1', title: 'Chanson', language: 'ja', model: 'small' });
+  assert.equal(calls.length, 1);  // no extra server call to probe cached languages
+  assert.equal(calls[0].path, '/library/export');
+  assert.equal(calls[0].query.target, 'French');
+  assert.equal(downloads.length, 1);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0][0], /Japanese/);
+  assert.match(toasts[0][0], /French/);
+
+  // Turning off Translation on Watch exports source language only and says why
+  setStored({ targetLanguage: 'French', showEnglish: false });
+  await ctx.exportHistoryEntry({ video_key: 'yt:1', title: 'Chanson', language: 'ja', model: 'small' });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].query.target, '');
+  assert.equal(toasts.length, 2);
+  assert.match(toasts[1][0], /Japanese/);
+  assert.match(toasts[1][0], /Translation is off/i);
 });

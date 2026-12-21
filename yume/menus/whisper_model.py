@@ -8,7 +8,7 @@ from pathlib import Path
 
 from yume.menus.server import _server_down
 from yume.network import server_get as _server_get, server_post as _server_post
-from yume.ui import C, ask_arrow, error, header, info, pause, success, warn
+from yume.ui import C, Spinner, ask_arrow, error, header, info, pause, success, warn
 
 _CT2_FILES = ["model.bin", "config.json", "tokenizer.json", "vocabulary.txt"]
 
@@ -33,7 +33,18 @@ def _use_model(cfg: dict, model: str, name: str = "") -> None:
 
 def _post_switch(cfg: dict, model: str) -> dict:
     # Long timeout: the first switch to a model downloads it (up to ~3 GB)
-    return _server_post(cfg["whisper_host"], cfg["whisper_port"], "/model/switch", {"model": model}, timeout=1800)
+    spin = Spinner("Whisper", f"loading {_short_name(model)}", expected=30)
+    spin.start()
+    try:
+        result = _server_post(cfg["whisper_host"], cfg["whisper_port"], "/model/switch", {"model": model}, timeout=1800)
+    except KeyboardInterrupt:
+        spin.finish("cancelled")
+        raise
+    except Exception:
+        spin.finish("failed")
+        raise
+    spin.finish("failed" if result.get("error") else "ok")
+    return result
 
 
 # ── Menu ──────────────────────────────────────────────────────────────────────
@@ -114,7 +125,6 @@ def _apply_model(cfg: dict, new_model: str, name: str, cur: str, online: bool) -
         _use_model(cfg, new_model, name)
         success(f"Config set to {_short_name(new_model)} (applies on next launch)")
     else:
-        info(f"Switching to {_short_name(new_model)}...")
         info(f"{C.DIM}A model's first use downloads it — this can take several minutes.{C.RESET}")
         result = _post_switch(cfg, new_model)
         if result.get("error"):
@@ -194,7 +204,7 @@ def _model_switch(cfg: dict, new_model: str) -> None:
         _use_model(cfg, new_model)
         success(f"Config set to {new_model} (applies on next launch)")
         return
-    info(f"Switching to {new_model}... (a model's first use downloads it)")
+    info(f"{C.DIM}A model's first use downloads it — this can take several minutes.{C.RESET}")
     result = _post_switch(cfg, new_model)
     if result.get("error"):
         error(result["error"])

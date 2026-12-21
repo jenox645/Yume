@@ -77,8 +77,15 @@ function showToast(message, type = 'success') {
 function flash(el, text, kind = '', ms = 4000) {
   if (!el) return;
   el.textContent = text;
-  el.className = 'status-message ' + kind;
-  if (ms) setTimeout(() => { if (el.textContent === text) el.textContent = ''; }, ms);
+  el.className = ('status-message ' + kind).trim();
+  if (ms) {
+    setTimeout(() => {
+      if (el.textContent !== text) return;
+      el.textContent = '';
+      el.className = 'status-message';
+      if (el === document.getElementById('statusMessage')) updateLineWarning();
+    }, ms);
+  }
 }
 
 function downloadText(content, filename, mime) {
@@ -124,6 +131,23 @@ const ROMA_LABELS = {
   ru: { name: 'Transliteration', hint: '(Latin)' },
   ar: { name: 'Transliteration', hint: '(Latin, via the LLM)' },
 };
+
+const SOURCE_NAMES = {
+  ja: 'Japanese', zh: 'Chinese', ko: 'Korean', en: 'English', fr: 'French',
+  de: 'German', es: 'Spanish', pt: 'Portuguese', ru: 'Russian', it: 'Italian', ar: 'Arabic',
+};
+
+const DEVICE_NAMES = { cuda: 'GPU (CUDA)', cpu: 'CPU', vulkan: 'GPU (Vulkan)' };
+
+const BACKEND_NAMES = {
+  llamacpp: 'llama.cpp (built-in)',
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
+  textgenwebui: 'text-generation-webui',
+  custom: 'Custom (OpenAI-compatible)',
+};
+
+const NO_LINES_WARNING = 'All subtitle lines are off. Turn one on below to see something.';
 
 const LATIN_TARGETS = [
   'English', 'French', 'Spanish', 'German', 'Portuguese',
@@ -264,12 +288,43 @@ function setupTabs() {
   });
 }
 
-// What Yume is doing. The big character brushes itself in while it wakes up
-const YUME_STATES = { asleep: 'Asleep', busy: 'Waking up', awake: 'Listening to this tab' };
+// What Yume is doing on this tab + what checkServers() last saw from /health.
+// _serverState stays null until /health answers so we never claim Ready or
+// Offline before knowing. The big character brushes itself in while waking up.
+let _tabState = 'asleep';
+let _serverState = null;
+
+function serverReadiness(health, translation, svc) {
+  const st = health?.status;
+  if (st === 'loading') return 'loading';
+  if (st === 'error') return 'error';
+  if (!st) return svc?.ok && svc.state === 'starting' ? 'starting' : 'offline';
+  if (st === 'ready') return translation?.up === false ? 'translator_down' : 'ready';
+  return 'offline';
+}
+
+function yumeStateLabel(tabState, serverState) {
+  if (tabState === 'busy') return 'Waking up';
+  if (tabState === 'awake') {
+    if (serverState === 'offline') return 'Offline';
+    if (serverState === 'error') return 'Model failed to load';
+    if (serverState === 'starting') return 'Starting...';
+    if (serverState === 'loading') return 'Loading speech model...';
+    return 'Listening to this tab';
+  }
+  if (serverState === 'ready') return 'Ready — subtitles off';
+  if (serverState === 'translator_down') return 'Ready — translator offline';
+  if (serverState === 'loading') return 'Loading speech model...';
+  if (serverState === 'starting') return 'Starting...';
+  if (serverState === 'error') return 'Model failed to load';
+  if (serverState === 'offline') return 'Offline';
+  return 'Asleep';
+}
 
 function showYumeState(name) {
+  _tabState = name;
   document.documentElement?.setAttribute('data-state', name);
-  $('yumeState').textContent = YUME_STATES[name];
+  $('yumeState').textContent = yumeStateLabel(_tabState, _serverState);
 }
 
 function applyTheme() {
@@ -520,6 +575,8 @@ async function checkServers() {
 
   const whisper = whisperView(h.data);
   const translation = translationView(t?.data, st);
+  _serverState = serverReadiness(h.data, t?.data, svc);
+  $('yumeState').textContent = yumeStateLabel(_tabState, _serverState);
   whisperEl.className = 'status-indicator ' + whisper.state;
   whisperEl.setAttribute('aria-label', `Whisper server: ${INDICATOR_WORDS[whisper.state]}`);
   document.getElementById('whisperInfo').textContent = starting && !st ? svc.message || 'Starting...' : whisper.text;
@@ -543,12 +600,20 @@ function statusHint(health, down, svc, starting) {
 // What a status light means, for screen readers (the colour alone says nothing)
 const INDICATOR_WORDS = { connected: 'connected', checking: 'checking', disconnected: 'not connected' };
 
+function deviceLabel(device) {
+  return DEVICE_NAMES[String(device || '').toLowerCase()] || device || '?';
+}
+
+function backendLabel(backend) {
+  return BACKEND_NAMES[backend] || backend || '?';
+}
+
 // The Whisper server's light and line from its /health answer
 function whisperView(health) {
   const st = health?.status;
-  if (st === 'ready') return { state: 'connected', text: `${health.device || '?'} | ${health.model || '?'}` };
-  if (st === 'loading') return { state: 'checking', text: 'Loading model...' };
-  if (st === 'error') return { state: 'disconnected', text: 'Model failed to load — see whisper_server.log' };
+  if (st === 'ready') return { state: 'connected', text: `${deviceLabel(health.device)} | ${health.model || '?'}` };
+  if (st === 'loading') return { state: 'checking', text: 'Loading speech model...' };
+  if (st === 'error') return { state: 'disconnected', text: 'Model failed to load — see logs/whisper_server.log (or View Logs in Yume)' };
   return { state: 'disconnected', text: health?.error || 'Not reachable' };
 }
 
@@ -556,7 +621,7 @@ function translationView(t, whisperUp) {
   if (!whisperUp) return { state: 'disconnected', text: 'via Whisper server (offline)' };
   return {
     state: t?.up ? 'connected' : 'disconnected',
-    text: t?.address ? `${t.backend} @ ${t.address}${t.up ? '' : ' — not reachable'}` : 'unknown',
+    text: t?.address ? `${backendLabel(t.backend)} · ${t.address}${t.up ? '' : ' — not reachable'}` : 'unknown',
   };
 }
 
@@ -626,6 +691,42 @@ function writeField(key, value) {
   else el.checked = DEFAULTS[key] ? value !== false : value === true;
 }
 
+function timingValueText(ticks) {
+  const n = Number(ticks) || 0;
+  const sec = (Math.abs(n) / 10).toFixed(1);
+  if (n === 0) return '0.0 seconds, on time';
+  return n > 0 ? `+${sec} seconds, later` : `-${sec} seconds, earlier`;
+}
+
+function updateTimingText(ticks) {
+  $('timingOffset')?.setAttribute?.('aria-valuetext', timingValueText(ticks));
+}
+
+function updateVerticalHint() {
+  const hint = $('verticalHint');
+  if (!hint) return;
+  const show = $('subtitleStyle').value === 'vertical' && !['ja', 'zh'].includes($('sourceLanguage').value);
+  hint.textContent = 'Select Japanese or Chinese in Watch → From to use vertical subtitles.';
+  hint.style.display = show ? '' : 'none';
+}
+
+function hasVisibleSubtitleLine() {
+  const romajiAvailable = Boolean(ROMA_LABELS[$('sourceLanguage').value]);
+  return $('showOriginal').checked || $('showEnglish').checked || (romajiAvailable && $('showRomaji').checked);
+}
+
+function updateLineWarning({ overwrite = false } = {}) {
+  const statusEl = $('statusMessage');
+  if (!statusEl) return;
+  if (!hasVisibleSubtitleLine()) {
+    if (overwrite || !statusEl.textContent || statusEl.textContent === NO_LINES_WARNING) {
+      flash(statusEl, NO_LINES_WARNING, 'warn', 0);
+    }
+  } else if (statusEl.textContent === NO_LINES_WARNING) {
+    flash(statusEl, '', '', 0);
+  }
+}
+
 async function loadSettings() {
   const { settings: raw = {} } = await chrome.storage.local.get(['settings']);
   const s = { ...DEFAULTS, ...raw };
@@ -633,11 +734,14 @@ async function loadSettings() {
   $('whisperPort').value = s.whisperPort;
   $('opacityVal').textContent = s.windowOpacity + '%';
   $('timingOffsetVal').value = (s.timingOffset / 10).toFixed(1);
+  updateTimingText(s.timingOffset);
   $('glassBlurVal').textContent = s.glassBlur + 'px';
   $('glassRadiusVal').textContent = s.glassRadius + 'px';
   $('glassControls').style.display = s.glassEnabled ? 'block' : 'none';
   updateRomajiLabel();
   updateTranslationFontVisibility();
+  updateVerticalHint();
+  updateLineWarning();
   applyTheme();
 }
 
@@ -718,7 +822,7 @@ async function loadModels() {
     return;
   }
   const d = r.data;
-  let html = `<span class="model-label">Backend: <b>${_escapeHtml(d.backend || '?')}</b></span>`;
+  let html = `<span class="model-label">Backend: <b>${_escapeHtml(backendLabel(d.backend))}</b></span>`;
   if ((d.models || []).length) {
     html += '<div style="margin-top:6px;font-size:11px;color:var(--sub)">Loaded:</div>';
     for (const m of d.models) html += `<div style="font-size:12px;color:var(--ink);padding:2px 0">• ${_escapeHtml(m.name)}</div>`;
@@ -863,7 +967,7 @@ async function fetchStats() {
     html += `<span style="font-size:11px;color:${color}">${n(s.gpu.vram_used_mb)}/${n(s.gpu.vram_total_mb)} MB</span></div>`;
     html += `GPU: ${n(s.gpu.gpu_util_pct)}% &nbsp;|&nbsp; ${n(s.gpu.gpu_temp_c)}°C</div>`;
   }
-  html += `<b>Whisper:</b> ${_escapeHtml(s.model)} (${_escapeHtml(s.device)}/${_escapeHtml(s.compute_type)})<br>`;
+  html += `<b>Whisper:</b> ${_escapeHtml(s.model)} (${_escapeHtml(deviceLabel(s.device))}/${_escapeHtml(s.compute_type)})<br>`;
   html += `Sections transcribed: <b>${n(s.regions_transcribed)}</b> &nbsp;|&nbsp; Lines: <b>${n(s.segments_produced)}</b><br>`;
   html += `Avg Whisper time: <b>${n(s.avg_whisper_time)}s</b> &nbsp;|&nbsp; Last: ${n(s.last_region_whisper_time)}s<br>`;
   html += `Audio processed: <b>${n(Math.round(s.total_audio_seconds))}s</b> &nbsp;|&nbsp; Lines translated: ${n(s.lines_translated)}<br>`;
@@ -931,6 +1035,23 @@ async function exportSubtitles(format) {
   flash(statusEl, `✓ Exported ${r.count} subtitles (${pct}% of the video processed)`, 'success', 5000);
 }
 
+function historyExportMessage(language, target) {
+  const src = SOURCE_NAMES[language] || (language && language !== 'auto' ? language : 'Original');
+  return target
+    ? `Exported SRT: ${src} → ${target} (from Watch → Into)`
+    : `Exported ${src} SRT (Translation is off in Watch)`;
+}
+
+async function exportHistoryEntry(e) {
+  const { settings = {} } = await chrome.storage.local.get(['settings']);
+  const target = settings.showEnglish === false ? '' : (settings.targetLanguage || 'English');
+  const x = await api({ path: '/library/export', query: { video_key: e.video_key, language: e.language, model: e.model, target, format: 'srt' } });
+  if (!x.ok || !x.data.count) { showToast(x.data?.error || 'No subtitles in this entry', 'error'); return false; }
+  downloadText(x.data.content, exportName(e.title, 'srt'), 'application/x-subrip;charset=utf-8');
+  showToast(historyExportMessage(e.language, target), 'success');
+  return true;
+}
+
 async function loadHistory() {
   const listEl = $('historyList');
   const r = await api({ path: '/library' });
@@ -940,7 +1061,6 @@ async function loadHistory() {
     listEl.innerHTML = '<div class="blacklist-empty">No saved videos yet — transcribed videos appear here.</div>';
     return;
   }
-  const { settings = {} } = await chrome.storage.local.get(['settings']);
   const rows = entries.map((e, i) => {
     const date = e.last_used ? new Date(e.last_used * 1000).toLocaleDateString() : '';
     const label = (e.title || e.video_key || 'video').slice(0, 60);
@@ -955,12 +1075,8 @@ async function loadHistory() {
       </div>`;
   }).join('');
   setHtml(listEl, rows);
-  listEl.querySelectorAll('.hist-srt').forEach(btn => btn.addEventListener('click', async () => {
-    const e = entries[+btn.dataset.i];
-    const target = settings.showEnglish === false ? '' : (settings.targetLanguage || 'English');
-    const x = await api({ path: '/library/export', query: { video_key: e.video_key, language: e.language, model: e.model, target, format: 'srt' } });
-    if (!x.ok || !x.data.count) { showToast(x.data?.error || 'No subtitles in this entry', 'error'); return; }
-    downloadText(x.data.content, exportName(e.title, 'srt'), 'application/x-subrip;charset=utf-8');
+  listEl.querySelectorAll('.hist-srt').forEach(btn => btn.addEventListener('click', () => {
+    exportHistoryEntry(entries[+btn.dataset.i]);
   }));
   listEl.querySelectorAll('.hist-del').forEach(btn => btn.addEventListener('click', async () => {
     await serverAction({ method: 'POST', path: '/library/delete', body: { video_key: entries[+btn.dataset.i].video_key } }, 'Could not delete it');
@@ -997,23 +1113,39 @@ function setupEventListeners() {
   on('setStreamUrl', 'click', setCustomStreamUrl);
   on('clearStreamUrl', 'click', clearCustomStreamUrl);
 
-  for (const id of ['showOriginal', 'showEnglish', 'showRomaji', 'showChunkCounter', 'showConfidence', 'windowShadow',
+  for (const id of ['showOriginal', 'showEnglish', 'showRomaji']) {
+    on(id, 'change', () => { updateLineWarning({ overwrite: true }); return saveSettings(true); });
+  }
+  for (const id of ['showChunkCounter', 'showConfidence', 'windowShadow',
     'originalFont', 'romajiFont', 'translationFont',
     'windowTitle', 'originalFontSize', 'romajiFontSize', 'translationFontSize']) {
     on(id, 'change', () => saveSettings(true));
   }
-  on('sourceLanguage', 'change', () => { updateRomajiLabel(); populateFontDropdowns(); return saveSettings(true); });
+  on('sourceLanguage', 'change', () => {
+    updateRomajiLabel();
+    updateVerticalHint();
+    updateLineWarning({ overwrite: true });
+    populateFontDropdowns();
+    return saveSettings(true);
+  });
   on('targetLanguage', 'change', () => { updateTranslationFontVisibility(); return saveSettings(true); });
   on('popupTheme', 'change', () => { applyTheme(); return saveSettings(true); });
-  for (const id of ['subtitleStyle', 'subtitleEntrance']) on(id, 'change', () => saveSettings(true));
+  on('subtitleStyle', 'change', () => { updateVerticalHint(); return saveSettings(true); });
+  on('subtitleEntrance', 'change', () => saveSettings(true));
 
   on('windowOpacity', 'input', () => { $('opacityVal').textContent = $('windowOpacity').value + '%'; return saveSettings(false); });
   for (const id of ['windowBgColor', 'originalColor', 'romajiColor', 'translationColor']) on(id, 'input', () => saveSettings(false));
 
-  on('timingOffset', 'input', () => { $('timingOffsetVal').value = ($('timingOffset').value / 10).toFixed(1); return saveSettings(false); });
+  on('timingOffset', 'input', () => {
+    const ticks = Number($('timingOffset').value) || 0;
+    $('timingOffsetVal').value = (ticks / 10).toFixed(1);
+    updateTimingText(ticks);
+    return saveSettings(false);
+  });
   on('timingOffsetVal', 'input', () => {
     const ticks = Math.round(Math.max(-30, Math.min(30, (parseFloat($('timingOffsetVal').value) || 0) * 10)));
     $('timingOffset').value = ticks;
+    updateTimingText(ticks);
     return saveSettings(false);
   });
 

@@ -714,3 +714,76 @@ def test_the_model_guide_shows_the_vram_of_the_model_list():
     for name in ("small", "large-v3-turbo", "large-v3"):
         line = next(s for s in said if s.startswith(f"{name} "))
         assert f"~{vram[name] / 1000:g} GB" in line
+
+
+def test_spinner_ticks_in_background_until_finished(capsys):
+    import time
+    from yume.ui import Spinner
+
+    spin = Spinner("Whisper", "loading small", expected=30)
+    spin.start(interval=0.02)
+    time.sleep(0.06)
+    spin.finish("ok")
+    out = capsys.readouterr().out
+    assert "loading small" in out and "ready in" in out
+    assert spin._thread is None
+
+
+def test_model_switch_drives_spinner_on_success_and_failure():
+    events = []
+
+    class FakeSpin:
+        def __init__(self, name, doing="", expected=30):
+            events.append(("init", name, doing))
+
+        def start(self):
+            events.append(("start",))
+            return self
+
+        def finish(self, outcome):
+            events.append(("finish", outcome))
+
+    with patch.object(wm, "Spinner", FakeSpin):
+        WhisperMenu(MODELS.index("medium"), stats={"model": "small"}, switch={"model": "medium"}).go(_cfg())
+    assert ("start",) in events and ("finish", "ok") in events
+
+    events.clear()
+    with (
+        patch.object(wm, "Spinner", FakeSpin),
+        patch.object(wm, "_server_get", return_value={"model": "small"}),
+        patch.object(wm, "_server_post", return_value={"error": "OOM"}),
+        patch.object(wm, "error"),
+    ):
+        wm.cli_model(_cfg(), ["switch", "medium"])
+    assert ("start",) in events and ("finish", "failed") in events
+
+
+def test_youtube_auth_menu_prefers_deno_and_avoids_chromium_on_windows(capsys):
+    import yume.menus.youtube_auth as yt_auth
+
+    asked = []
+
+    def arrow(prompt, options, default=0, **kw):
+        asked.append((prompt, options, default))
+        return 2 if len(asked) == 1 else default
+
+    with (
+        patch.object(yt_auth, "IS_WIN", True),
+        patch.object(yt_auth, "header"),
+        patch.object(yt_auth, "ask_arrow", side_effect=arrow),
+    ):
+        yt_auth._menu_yt_auth({"youtube_auth_method": "deno"})
+    out = capsys.readouterr().out.lower()
+    assert "windows" in out and "lock" in out and "open" in out
+    assert "recommended" in asked[0][1][1][0].lower() and "recommended" not in asked[0][1][0][0].lower()
+
+    asked.clear()
+    with (
+        patch.object(yt_auth, "IS_WIN", True),
+        patch.object(yt_auth, "ask_arrow", side_effect=arrow),
+        patch.object(yt_auth, "pause"),
+        patch("config.save_config"),
+    ):
+        yt_auth._use_cookies({"cookies_browser": "chrome"})
+    browser_opts, browser_default = asked[0][1], asked[0][2]
+    assert browser_opts[browser_default][0].lower() == "firefox"

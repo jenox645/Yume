@@ -169,7 +169,9 @@ COMMANDS: dict[str, Command] = {
     "serve": Command(_serve, "Run", (("serve", "Start servers in the background (no window, auto-stops)"),)),
     "stop": Command(_stop, "Run", (("stop", "Stop servers started in the background"),)),
     "autostart": Command(
-        _autostart, "Run", (("autostart on|off", "Let the browser extension start/stop Yume by itself"),)
+        _autostart,
+        "Run",
+        (("autostart on|off", "One-click start: let Turn subtitles on start and stop Yume"),),
     ),
     "setup": Command(_setup, "Run", (("setup", "Run setup wizard"),)),
     "settings": Command(
@@ -298,16 +300,16 @@ def _tools(cfg, args):
     tools_menu(cfg)
 
 
-def _auto_start(cfg, args):
+def _one_click_start(cfg, args):
     from yume.menus import menu_one_click
 
     menu_one_click(cfg)
 
 
-def _auto_start_label() -> str:
+def _one_click_label() -> str:
     from yume.native_host import registered_browsers
 
-    return "auto start on" if registered_browsers() else "auto start off"
+    return "one-click start on" if registered_browsers() else "one-click start off"
 
 
 def _uninstall(cfg, args):
@@ -331,7 +333,7 @@ def _then_pause(fn):
 # (label, description, handler); a handler returning a dict replaces the config
 MAIN_MENU = [
     ("Start Yume", "servers and live menu", _launch),
-    ("Auto start", "let the browser start and stop Yume", _auto_start),
+    ("One-click start", "let Turn subtitles on start and stop Yume from your browser", _one_click_start),
     ("Status", "hardware, tools, ports", _then_pause(_status)),
     ("Health check", "test everything end to end", _then_pause(_health)),
     ("Settings", "models, translation, addresses", _settings),
@@ -353,7 +355,7 @@ def main_menu() -> None:
         header("What would you like to do?", VERSION)
         translator = Path(cfg.get("gguf_model_path") or cfg.get("translation_model") or "?").stem
         print(f"  {C.DIM}{_hardware_label()}, Whisper {cfg['whisper_model']}, {translator}{C.RESET}")
-        print(f"  {C.DIM}{_servers_label(cfg)}, {_auto_start_label()}{C.RESET}\n")
+        print(f"  {C.DIM}{_servers_label(cfg)}, {_one_click_label()}{C.RESET}\n")
         _update_notice()
 
         ch = ask_arrow(

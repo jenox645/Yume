@@ -41,7 +41,7 @@ from yume.hardware import (
     whisper_compute_type,
 )
 from yume.network import check_server
-from yume.ui import C, _width, ask_arrow, ask_yn, error, header, info, pause, section, success, warn
+from yume.ui import C, Spinner, _width, ask_arrow, ask_yn, error, header, info, pause, section, success, warn
 from yume.utils import _run, _try_import, find_gguf_models, find_tool
 
 _log = logging.getLogger("pocket_yume")
@@ -50,12 +50,10 @@ _log = logging.getLogger("pocket_yume")
 # ── Setup wizard ──────────────────────────────────────────────────────────────
 
 
-_TOTAL_STEPS = 5
-
-
 def _step(n: int, name: str) -> None:
-    """A step's title, numbered like the menus: 2/5  What's missing."""
-    print(f"\n  {C.GOLD}{n}/{_TOTAL_STEPS}{C.RESET}  {C.BOLD}{name}{C.RESET}\n")
+    """A step's title, numbered like the menus: 2  What's missing. No total: how many
+    steps there are is only known once step 2 has looked."""
+    print(f"\n  {C.GOLD}{n}{C.RESET}  {C.BOLD}{name}{C.RESET}\n")
 
 
 def _row(name: str, what: str = "", state: str = "", tone: str = "") -> None:
@@ -137,6 +135,9 @@ def _extension_guide() -> None:
     info(
         f"{C.DIM}Firefox: about:debugging, This Firefox, Load Temporary Add-on, then extension/manifest.json.{C.RESET}"
     )
+    info(
+        f"{C.DIM}Firefox removes temporary add-ons when it closes, so load it again next time you open Firefox.{C.RESET}"
+    )
     print()
     if ask_yn("Open the extension folder now, ready for step 3?", True):
         if not _open_folder(EXT_DIR):
@@ -147,24 +148,24 @@ def _offer_one_click() -> None:
     """Offer to let the extension start Yume by itself (native messaging)."""
     from yume import native_host
 
-    section("Auto start")
+    section("One-click start")
     info(f"{C.DIM}Pressing Turn subtitles on in the browser starts Yume by itself, with no terminal,{C.RESET}")
     info(f"{C.DIM}and it stops after 30 minutes without a video. It uses the browser's native messaging.{C.RESET}")
     print()
     if native_host.registered_browsers():
-        _ready("Auto start", "", True)
+        _ready("One-click start", "", True)
         return
-    if ask_yn("Turn on auto start?", True):
+    if ask_yn("Turn on one-click start?", True):
         try:
             done = native_host.register()
             _row(
-                "Auto start",
+                "One-click start",
                 ", ".join(done) or "no browser found",
                 "on" if done else "off",
                 C.GREEN if done else C.YELLOW,
             )
         except Exception as e:
-            warn(f"Could not turn it on ({e}). Try again from Auto start in the main menu.")
+            warn(f"Could not turn it on ({e}). Try again from One-click start in the main menu.")
 
 
 def _offer_vocal_isolation() -> None:
@@ -360,21 +361,47 @@ def _missing_for_llamacpp(cfg: dict, gpu: dict, gf: list) -> list[str]:
     return missing
 
 
-def _choose_youtube_auth(cfg: dict) -> None:
+def _youtube_auth_default(cfg: dict, rerun: bool) -> int:
+    """Default index for YouTube auth (0 = cookies, 1 = Deno). On a re-run the
+    saved choice stays the default; on Windows a first setup prefers Deno."""
+    saved = cfg.get("youtube_auth_method")
+    if rerun and saved in ("cookies", "deno"):
+        return 0 if saved == "cookies" else 1
+    if saved == "deno":
+        return 1
+    return 1 if IS_WIN else 0
+
+
+def _cookie_browser_default(cfg: dict, browsers: list[str], rerun: bool) -> int:
+    """Default cookie browser: keep a saved choice on re-run, and avoid
+    Chromium browsers on Windows where they lock their cookie database."""
+    saved = (cfg.get("cookies_browser") or "").lower()
+    if rerun and saved in browsers:
+        return browsers.index(saved)
+    if not IS_WIN and saved in browsers:
+        return browsers.index(saved)
+    return browsers.index("firefox") if IS_WIN else 0
+
+
+def _choose_youtube_auth(cfg: dict, rerun: bool = False) -> None:
     """Step 3: browser cookies or Deno, so YouTube lets yt-dlp download."""
     from yume.installers import install_deno
 
     _step(3, "YouTube")
     info("YouTube refuses downloads that look like a robot's. Yume can show it is you")
     info("with your browser's YouTube login, or run a small helper instead.")
+    if IS_WIN:
+        info(f"{C.DIM}On Windows, Chrome, Edge and Brave lock their cookies while the browser is open.{C.RESET}")
+    cookies_label = "Use my browser's login" if IS_WIN else "Use my browser's login (recommended)"
+    deno_label = "Use the Deno helper (recommended)" if IS_WIN else "Use the Deno helper"
     ch = ask_arrow(
         "How should Yume download from YouTube?",
         [
-            ("Use my browser's login (recommended)", "yt-dlp reads its YouTube cookies: stay logged in there"),
-            ("Use the Deno helper", "Solves YouTube's PO-token challenge, no account, about 35 MB"),
+            (cookies_label, "yt-dlp reads its YouTube cookies: stay logged in there"),
+            (deno_label, "Solves YouTube's PO-token challenge, no account, about 35 MB"),
             ("Not now", "Set it up later in Settings"),
         ],
-        default=0,
+        default=_youtube_auth_default(cfg, rerun),
         allow_back=False,
     )
     if ch == 0:
@@ -384,7 +411,7 @@ def _choose_youtube_auth(cfg: dict) -> None:
         bc = ask_arrow(
             "Which browser are you logged into YouTube with?",
             [(b.capitalize(), None) for b in browsers],
-            default=0,
+            default=_cookie_browser_default(cfg, browsers, rerun),
             allow_back=False,
         )
         cfg["cookies_browser"] = browsers[bc]
@@ -531,7 +558,7 @@ def _download_translator(cfg: dict, key: str) -> bool:
 
 
 def _fetch_whisper(cfg: dict) -> None:
-    """Download the Whisper model now, with a progress bar: otherwise the first start
+    """Download the Whisper model now, with a spinner: otherwise the first start
     downloads it silently and looks stuck for minutes."""
     from yume.servers import resolve_whisper_device
 
@@ -542,20 +569,28 @@ def _fetch_whisper(cfg: dict) -> None:
         from faster_whisper import download_model
     except ImportError:
         return
-    info(f"Downloading the Whisper model {name} (about {WHISPER_DOWNLOAD_MB[name]} MB)...")
+    mb = WHISPER_DOWNLOAD_MB[name]
+    info(f"Downloading the Whisper model {name} (about {mb} MB)...")
+    spin = Spinner("Whisper", f"downloading {name}", expected=max(30, mb // 15))
+    spin.start()
     try:
         download_model(name)
-        _row("Whisper model", name, "ready", C.GREEN)
+    except KeyboardInterrupt:
+        spin.finish("cancelled")
+        raise
     except Exception as e:
+        spin.finish("failed")
         warn(f"The Whisper model will download when Yume first starts instead ({e}).")
+        return
+    spin.finish("ok")
+    _row("Whisper model", name, "ready", C.GREEN)
 
 
-def _choose_translation_model(cfg: dict, needs_model: bool, recommended: bool = False) -> None:
-    """Step 5: the Whisper model, then a GGUF translator: the recommended one, from
-    HuggingFace, or Ollama instead."""
+def _choose_translation_model(cfg: dict, needs_model: bool, recommended: bool = False, step: int = 5) -> None:
+    """Step 5 (or 4 when no tools need installing): the Whisper model, then a GGUF translator."""
     from yume.menus import browse_hf
 
-    _step(5, "Models")
+    _step(step, "Models")
     _fetch_whisper(cfg)
     if not needs_model:
         gf = find_gguf_models()
@@ -623,7 +658,7 @@ def _mark_complete(cfg: dict) -> None:
 
 
 def _closing_offers(complete: bool = True) -> None:
-    """Auto start, vocal isolation and the extension guide, then what to do next."""
+    """One-click start, vocal isolation and the extension guide, then what to do next."""
     _offer_one_click()
     _offer_vocal_isolation()
     _extension_guide()
@@ -648,12 +683,14 @@ def setup_wizard(cfg: dict, rerun: bool = False) -> dict:
     if not missing and ready:
         print(f"\n  {C.BOLD}Nothing to install.{C.RESET}")
         _mark_complete(cfg)
+        _step(3, "Finishing up")
         _closing_offers()
         return cfg
 
+    last = 2
     if missing:
         labels = ", ".join(_MISSING_LABELS.get(m, m) for m in missing)
-        _choose_youtube_auth(cfg)
+        _choose_youtube_auth(cfg, rerun=rerun)
         save_config(cfg)
 
         print(f"\n  To install: {C.BOLD}{labels}{C.RESET}")
@@ -671,8 +708,11 @@ def setup_wizard(cfg: dict, rerun: bool = False) -> dict:
             _mark_complete(cfg)
             pause()
             return cfg
-        _install_missing(cfg, missing, ask_each=mode == 1)
-        _choose_translation_model(cfg, "gguf_model" in missing, recommended)
+        installs = missing != ["gguf_model"]
+        last = 5 if installs else 4
+        if installs:
+            _install_missing(cfg, missing, ask_each=mode == 1)
+        _choose_translation_model(cfg, "gguf_model" in missing, recommended, step=last)
         save_config(cfg)
 
     _mark_complete(cfg)
@@ -680,6 +720,7 @@ def setup_wizard(cfg: dict, rerun: bool = False) -> dict:
         config_export(cfg, BASE_DIR / "yume_config_post_setup.json")
     except Exception as e:
         _log.debug("[setup_wizard] config-backup failed: %s", e)
+    _step(last + 1, "Finishing up")
     _closing_offers(_print_summary(cfg))
     return cfg
 

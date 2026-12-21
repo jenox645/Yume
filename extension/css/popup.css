@@ -130,8 +130,9 @@ button, select, input { font: inherit; color: inherit; }
 .yume-show { display: flex; flex-direction: column; }
 .yume-show .setting-row { justify-content: flex-start; gap: 12px; min-height: 40px; }
 .yume-show .setting-label { font-size: 16px; }
-.yume-timing { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.yume-timing .yume-range { width: 150px; }
+.yume-timing { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.yume-timing .yume-range { width: 136px; }
+.yume-timing-hint { display: block; font-size: 12px; white-space: nowrap; }
 
 .setting-card, .status-card { padding: 0; background: none; border: 0; }
 .setting-row, .status-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; }
@@ -193,6 +194,7 @@ button, select, input { font: inherit; color: inherit; }
 .status-message { font-size: 14px; line-height: 1.35; }
 .status-message:empty { display: none; }
 .status-message.success { color: var(--good); }
+.status-message.warn { color: var(--seal); }
 .status-message.error { color: var(--bad); }
 
 .status-indicator { flex: none; width: 16px; height: 16px; border: 2px solid var(--line); }
@@ -264,6 +266,7 @@ button, select, input { font: inherit; color: inherit; }
   background: var(--ink);
   color: var(--paper);
   font-weight: 700;
+  pointer-events: none;
 }
 .yume-toast.error { background: var(--seal); color: var(--on-seal); }
 .yume-toast.fade-out { opacity: 0; transition: opacity .3s; }

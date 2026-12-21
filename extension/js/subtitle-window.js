@@ -231,7 +231,20 @@ class SubtitleWindow {
     // are read, so a custom title used to show only after the next change
     const titleEl = this.element.querySelector('.subtitle-title');
     if (titleEl) titleEl.textContent = s.windowTitle || 'Yume';
-    if (this.element.dataset) this.element.dataset.look = chosenLook(s);
+    const look = chosenLook(s);
+    if (look !== this._look) {
+      if (this._look === 'vertical' && this._horizPos) {
+        Object.assign(this.element.style, this._horizPos);
+        this._horizPos = null;
+      } else if (look === 'vertical') {
+        const st = this.element.style;
+        this._horizPos = { left: st.left, top: st.top, right: st.right, bottom: st.bottom };
+        if (this.element.classList?.contains?.('minimized')) this.toggleMinimize();
+      }
+      if (this.element.dataset) delete this.element.dataset.dragged;
+      this._look = look;
+    }
+    if (this.element.dataset) this.element.dataset.look = look;
     // Per line: size, colour and font from the settings named after it
     for (const [selector, name, size, color] of LINE_STYLES) {
       const el = this.element.querySelector(selector);
@@ -539,6 +552,7 @@ class SubtitleWindow {
   }
   drag(e) {
     if (!this.isDragging) return; e.preventDefault();
+    if (this.element.dataset && this._look === 'vertical') this.element.dataset.dragged = 'true';
     this.element.style.left = `${e.clientX - this.dragOffset.x}px`;
     this.element.style.top  = `${e.clientY - this.dragOffset.y}px`;
     this.element.style.bottom = 'auto'; this.element.style.right = 'auto';
@@ -561,6 +575,7 @@ class SubtitleWindow {
   stopResize() { if (this.isResizing) { this.isResizing = false; this.savePosition(); } }
 
   savePosition() {
+    if (this._look === 'vertical') return;
     chrome.storage.local.set({ windowPosition: {
       left: this.element.style.left, top: this.element.style.top,
       width: this.element.style.width, height: this.element.style.height

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from yume.constants import TOOLS_DIR
+from yume.constants import IS_WIN, TOOLS_DIR
 from yume.ui import C, ask_arrow, ask_yn, error, header, info, pause, success, warn
 from yume.utils import find_tool
 
@@ -16,12 +16,21 @@ def _explain_auth() -> None:
     info("YouTube blocks automated downloads to prevent bots.")
     info("Yume needs a way to prove you're a real person.")
     print()
-    info(f"{C.BOLD}Browser Cookies (recommended, default){C.RESET}")
+    cookies_title = "Browser Cookies" if IS_WIN else "Browser Cookies (recommended, default)"
+    deno_title = (
+        "Deno (recommended on Windows, no YouTube account needed)"
+        if IS_WIN
+        else "Deno (advanced, no YouTube account needed)"
+    )
+    info(f"{C.BOLD}{cookies_title}{C.RESET}")
     info(f"{C.DIM}  Borrows your YouTube login from Chrome/Firefox/Edge.{C.RESET}")
     info(f"{C.DIM}  Requirement: be logged into YouTube in your browser.{C.RESET}")
-    info(f"{C.DIM}  No extra software needed. Works offline after login.{C.RESET}")
+    if IS_WIN:
+        info(f"{C.DIM}  On Windows, Chrome, Edge and Brave lock their cookies while the browser is open.{C.RESET}")
+    else:
+        info(f"{C.DIM}  No extra software needed. Works offline after login.{C.RESET}")
     print()
-    info(f"{C.BOLD}Deno (advanced, no YouTube account needed){C.RESET}")
+    info(f"{C.BOLD}{deno_title}{C.RESET}")
     info(f"{C.DIM}  Uses a small program (Deno) to solve YouTube's bot challenge.{C.RESET}")
     info(f"{C.DIM}  Generates a 'proof-of-origin' token without any login.{C.RESET}")
     info(f"{C.DIM}  Requires: internet connection + Deno installed (~35 MB).{C.RESET}")
@@ -36,11 +45,13 @@ def _menu_yt_auth(cfg: dict) -> None:
         cur = cfg.get("youtube_auth_method", "cookies")
         info(f"Current method: {C.BOLD}{cur}{C.RESET}")
         print()
+        cookies_label = "Browser Cookies" if IS_WIN else "Browser Cookies (recommended)"
+        deno_label = "Deno (recommended, no account needed)" if IS_WIN else "Deno (no account needed)"
         ch = ask_arrow(
             "Select method:",
             [
-                ("Browser Cookies (recommended)", "Uses your browser's YouTube login. No extra software."),
-                ("Deno (no account needed)", "Solves YouTube's bot challenge via a local server. Needs internet."),
+                (cookies_label, "Uses your browser's YouTube login. No extra software."),
+                (deno_label, "Solves YouTube's bot challenge via a local server. Needs internet."),
                 ("Back", None),
             ],
             default=0 if cur == "cookies" else 1,
@@ -58,10 +69,18 @@ def _use_cookies(cfg: dict) -> None:
 
     cfg["youtube_auth_method"] = "cookies"
     save_config(cfg)
+    if IS_WIN:
+        info(f"{C.DIM}On Windows, Chrome, Edge and Brave lock their cookies while the browser is open.{C.RESET}")
+    saved = (cfg.get("cookies_browser") or "").lower()
+    default = (
+        _COOKIE_BROWSERS.index("firefox")
+        if IS_WIN
+        else (_COOKIE_BROWSERS.index(saved) if saved in _COOKIE_BROWSERS else 0)
+    )
     bc = ask_arrow(
         "Which browser are you logged into YouTube with?",
         [(b.capitalize(), None) for b in _COOKIE_BROWSERS] + [("Back", None)],
-        default=0,
+        default=default,
     )
     if 0 <= bc < len(_COOKIE_BROWSERS):
         cfg["cookies_browser"] = _COOKIE_BROWSERS[bc]
