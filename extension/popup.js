@@ -509,6 +509,8 @@ async function toggleSubtitles() {
       updateToggleButton(response.active);
       flash(statusMsg, response.active ? 'Starting — progress shows in the subtitle window' : 'Subtitles disabled', response.active ? '' : 'success', 3000);
     }
+    // The headline went on saying "Offline" while Yume was starting
+    if (response.active) checkServers().catch(e => console.error('[Yume] checkServers failed:', e));
   } catch (error) {
     if (response && !response.success) updateToggleButton(false);
     else showYumeState(button.classList.contains('active') ? 'awake' : 'asleep');

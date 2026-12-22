@@ -224,6 +224,24 @@ def test_a_config_yume_cannot_read_is_kept_when_it_saves(tmp_path, monkeypatch, 
     assert "yume_config.json.broken" in capsys.readouterr().out
 
 
+def test_a_config_yume_repairs_is_not_called_unreadable(tmp_path, monkeypatch, capsys):
+    import config
+
+    f = tmp_path / "yume_config.json"
+    f.write_text(r'{"gguf_model_path": "C:\Models\q.gguf"}'.replace("\\\\", "\\"), encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_FILE", f)
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    assert config.load_config()["gguf_model_path"] == r"C:\Models\q.gguf"
+    out = capsys.readouterr().out
+    assert "Auto-recovered" in out and "could not read" not in out and "yume_config.json.broken" in out
+
+
+def test_copies_of_the_config_are_never_committed():
+    """They hold everything the config does, a translation API key included."""
+    ignored = (Path(__file__).parent.parent / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "yume_config.json*" in ignored
+
+
 def test_a_config_saved_with_a_bom_is_read(tmp_path, monkeypatch, capsys):
     """PowerShell's `-Encoding utf8` and Notepad's "UTF-8 with BOM" start the file with
     a mark json refuses: every setting was replaced by its default."""

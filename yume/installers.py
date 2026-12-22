@@ -130,14 +130,17 @@ def _ffmpeg_names() -> set[str]:
 
 
 def _put_in_tools(folder: str, names: set[str]) -> None:
-    """Move extracted programs into TOOLS_DIR. They are extracted elsewhere first: an
-    extraction cut short would leave half a program that counts as installed."""
+    """Put extracted programs into TOOLS_DIR. They are extracted elsewhere first: an
+    extraction cut short would leave half a program that counts as installed.
+    Copied, not moved: a moved file keeps the temp folder's permissions on Windows."""
     for n in names:
         new = Path(folder) / n
         if new.exists():
+            part = TOOLS_DIR / f"{n}.part"
+            shutil.copyfile(new, part)
+            part.replace(TOOLS_DIR / n)
             if not IS_WIN:
-                os.chmod(new, UNIX_EXEC_MODE)
-            new.replace(TOOLS_DIR / n)
+                os.chmod(TOOLS_DIR / n, UNIX_EXEC_MODE)
 
 
 def _extract_ffmpeg(archive) -> None:

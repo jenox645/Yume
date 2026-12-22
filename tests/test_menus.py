@@ -787,3 +787,13 @@ def test_youtube_auth_menu_prefers_deno_and_avoids_chromium_on_windows(capsys):
         yt_auth._use_cookies({"cookies_browser": "chrome"})
     browser_opts, browser_default = asked[0][1], asked[0][2]
     assert browser_opts[browser_default][0].lower() == "firefox"
+
+    asked.clear()
+    with (
+        patch.object(yt_auth, "IS_WIN", True),
+        patch.object(yt_auth, "ask_arrow", side_effect=arrow),
+        patch.object(yt_auth, "pause"),
+        patch("config.save_config"),
+    ):
+        yt_auth._use_cookies({"cookies_browser": "edge"})  # picked before: Enter must not change it
+    assert asked[0][1][asked[0][2]][0].lower() == "edge"

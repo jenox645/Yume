@@ -468,6 +468,7 @@ def test_a_song_skipped_while_another_is_separated_is_not_separated(pipeline, mo
     first, skipped = (_job.Job((v, "ja", "", "m"), {"language": "ja", "url": "https://x"}) for v in ("a", "b"))
     first.isolate = skipped.isolate = True
     with pipeline.jobs.lock:
+        pipeline.jobs.jobs[first.id] = first
         pipeline.jobs.jobs[skipped.id] = skipped
         pipeline.jobs.by_key[skipped.key] = skipped.id
     wav = pipeline.download.return_value[0]

@@ -170,11 +170,16 @@ class JobManager:
 
     def delete_video(self, video_key):
         """Delete a video from the cache, and its jobs: a finished one would be used again,
-        with the lines just deleted. A page still showing it recreates its job."""
-        with self.lock:
+        with the lines just deleted. A page showing it keeps its job, which no other page gets:
+        without it, the page would make a new one and bring the video back."""
+        now = time.time()
+        with self.lock:  # until it is gone from the cache too, or a new job could load it from there
             for job in [j for j in self.jobs.values() if j.video_key == video_key]:
-                self._remove_locked(job.id)
-        _state.store.delete_video(video_key)
+                if not self._watched(job, now):
+                    self._remove_locked(job.id)
+                elif self.by_key.get(job.key) == job.id:
+                    del self.by_key[job.key]
+            _state.store.delete_video(video_key)
 
     def stats(self):
         with self.lock:
@@ -376,7 +381,7 @@ class JobManager:
 
     def _isolate(self, job, path, seconds):
         """The song's vocals (16 kHz mono), or None to transcribe the mix (job.isolate is
-        off then) or because the viewer left before its turn."""
+        off then) or because the job was left or dropped before its turn."""
         self._wait_for_preview(job)
         # The length the page gave can be the last video's: mid-change, a 14-minute talk
         # was separated for 43 s because the page still said 4 minutes
@@ -390,7 +395,7 @@ class JobManager:
         self._notify()
         try:
             with self._separating:
-                if job.left:
+                if job.left or not self._alive(job):
                     return None
                 t0 = time.time()
                 stereo = _separate.read_stereo(path)
@@ -422,10 +427,11 @@ class JobManager:
         start = 0.0 if job.playhead < _regions.FIRST_REGION_S else round(job.playhead, 1)
         try:
             path = _stream.download_audio_segment(job.url, start, _regions.FIRST_REGION_S)
+            alive = self._alive(job)  # before job.lock: create() and drop_all() take the two the other way round
             with job.lock:
                 # The read can outlast the full download: the worker has the region then
                 pending = not job.region_state or (start == 0.0 and job.region_state[0] == "pending")
-                hear = path and self._alive(job) and pending
+                hear = path and alive and pending
                 if hear:
                     job.preview_hearing = time.time()
             if hear:

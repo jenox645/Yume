@@ -161,6 +161,12 @@ class SubtitleWindow {
       this.element.style.bottom = 'auto';
       this.element.style.right = 'auto';
     }
+    // Vertical text starts at the right and grows in width: held by its left edge,
+    // a longer line ran off the screen
+    if (this._look === 'vertical' && this.element.dataset.dragged) {
+      this.element.style.right = `${document.documentElement.clientWidth - left - rect.width}px`;
+      this.element.style.left = 'auto';
+    }
   }
 
   create() {
@@ -373,6 +379,13 @@ class SubtitleWindow {
     }
   }
 
+  // Nothing is in progress: the video was left, or its job failed
+  hideProgress() {
+    this._lastProgress = null;
+    const badge = this.element?.querySelector('.chunk-badge');
+    if (badge) badge.style.display = 'none';
+  }
+
   // ========================================================================
   // CONTENT UPDATES
   // ========================================================================
@@ -510,7 +523,7 @@ class SubtitleWindow {
     });
   }
 
-  showError(message) { this.isPlaying = false; this.updateStatus(message, 'error'); }
+  showError(message) { this.isPlaying = false; this.hideProgress(); this.updateStatus(message, 'error'); }
 
   // A hint about the whole video (it sounds like another language than the one
   // picked), shown above the lines while they play; '' hides it

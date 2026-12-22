@@ -72,11 +72,9 @@ def _use_cookies(cfg: dict) -> None:
     if IS_WIN:
         info(f"{C.DIM}On Windows, Chrome, Edge and Brave lock their cookies while the browser is open.{C.RESET}")
     saved = (cfg.get("cookies_browser") or "").lower()
-    default = (
-        _COOKIE_BROWSERS.index("firefox")
-        if IS_WIN
-        else (_COOKIE_BROWSERS.index(saved) if saved in _COOKIE_BROWSERS else 0)
-    )
+    if IS_WIN and saved in ("", "chrome"):  # chrome is the config's default: nobody picked it
+        saved = "firefox"
+    default = _COOKIE_BROWSERS.index(saved) if saved in _COOKIE_BROWSERS else 0
     bc = ask_arrow(
         "Which browser are you logged into YouTube with?",
         [(b.capitalize(), None) for b in _COOKIE_BROWSERS] + [("Back", None)],

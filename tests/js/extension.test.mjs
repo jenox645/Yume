@@ -267,7 +267,7 @@ test('after a session error, Enable starts a new session', async () => {
       storage: { onChanged: { addListener: noop } },
     },
     setTimeout: noop, setInterval: noop, clearTimeout: noop, URL,
-    SubtitleWindow: class { resetProgress() {} updateStatus() {} showError() {} close() {} },
+    SubtitleWindow: class { resetProgress() {} hideProgress() {} updateStatus() {} showError() {} close() {} },
     SubtitleSession: class {
       constructor() { this.stopped = false; sessions.push(this); }
       start() { return Promise.resolve(true); }
@@ -382,7 +382,7 @@ test('Enable pressed twice while the video loads runs ONE session; Disable durin
     },
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     setInterval: noop, clearTimeout: noop, URL,
-    SubtitleWindow: class { resetProgress() {} updateStatus() {} showError() {} close() {} },
+    SubtitleWindow: class { resetProgress() {} hideProgress() {} updateStatus() {} showError() {} close() {} },
     SubtitleSession: class {
       constructor() { this.stopped = false; sessions.push(this); }
       start() { return new Promise(noop); }  // still waiting for the server
@@ -438,7 +438,7 @@ test('a new video that waits for play after a navigation is followed, not called
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     setInterval: noop, clearTimeout: noop, URL, URLSearchParams,
     SubtitleWindow: class {
-      resetProgress() {} updateSubtitle() {} close() {}
+      resetProgress() {} hideProgress() {} updateSubtitle() {} close() {}
       updateStatus(m) { statuses.push(m); }
       showError(m) { errors.push(m); }
     },
@@ -491,7 +491,7 @@ test('after a navigation to a page without a video, Yume still says so', async (
     },
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     setInterval: noop, clearTimeout: noop, URL, URLSearchParams,
-    SubtitleWindow: class { resetProgress() {} updateSubtitle() {} updateStatus() {} close() {} showError(m) { errors.push(m); } },
+    SubtitleWindow: class { resetProgress() {} hideProgress() {} updateSubtitle() {} updateStatus() {} close() {} showError(m) { errors.push(m); } },
     SubtitleSession: class { start() { return new Promise(noop); } stop() {} },
     document: { title: 'a', querySelectorAll: () => videos, contains: (v) => videos.includes(v), addEventListener: noop },
   });
@@ -534,7 +534,7 @@ test('a custom stream URL is kept when a setting restarts the job, and dropped a
   };
   Object.assign(ctx, {
     setTimeout: (fn) => timers.push(fn), setInterval: noop, clearTimeout: noop,
-    SubtitleWindow: class { resetProgress() {} updateStatus() {} updateSubtitle() {} showError() {} close() {} },
+    SubtitleWindow: class { resetProgress() {} hideProgress() {} updateStatus() {} updateSubtitle() {} showError() {} close() {} },
     addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
   });
   Object.assign(ctx.document, { querySelectorAll: () => [video], contains: () => true, addEventListener: noop });
@@ -1273,7 +1273,7 @@ function wiredTabAndPopup(backendReply, { manualTimers = false } = {}) {
     setInterval: noop, clearTimeout: noop, URL, URLSearchParams,
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     SubtitleWindow: class {
-      resetProgress() {} updateSubtitle() {} updateStatus() {} showNotice() {} showReady() {} updateChunkProgress() {} setPlaying() {} close() {}
+      resetProgress() {} hideProgress() {} updateSubtitle() {} updateStatus() {} showNotice() {} showReady() {} updateChunkProgress() {} setPlaying() {} close() {}
       showError(m) { windowErrors.push(m); }
     },
     document: { hidden: false, title: 'Song', querySelectorAll: () => [video], querySelector: () => video, contains: () => true, addEventListener: noop },
@@ -1488,6 +1488,9 @@ test('item 7: active progress badge stays visible without hover, never covers te
   assert.equal(parts['.chunk-badge'].textContent, 'Listening 2/8');
   assert.equal(parts['.chunk-badge'].style.display, '');
   assert.equal(win.element.dataset.empty, 'true');
+  win.showError('Audio download failed');  // nothing is in progress any more
+  assert.equal(parts['.chunk-badge'].style.display, 'none');
+  assert.equal(win._lastProgress, null);
 });
 
 test('item 9: #yumeState combines server readiness with tab state without claiming more than is known', async () => {
@@ -1615,6 +1618,7 @@ test('item 13: vertical subtitles keep a hover-revealed drag/close bar and hint 
   wCtx.window.getSelection = () => null;
   wCtx.window.innerWidth = 1280;
   wCtx.window.innerHeight = 720;
+  wCtx.document.documentElement = { clientWidth: 1280 };
   const win = Object.assign(Object.create(wCtx.SubtitleWindow.prototype), {
     settings: { subtitleStyle: 'plain', sourceLanguage: 'ja' },
     isDragging: false, dragOffset: { x: 0, y: 0 },
@@ -1633,7 +1637,9 @@ test('item 13: vertical subtitles keep a hover-revealed drag/close bar and hint 
   win.drag({ clientX: 920, clientY: 128, preventDefault: noop });
   win.stopDrag();
   assert.equal(win.element.dataset.dragged, 'true');
-  assert.equal(win.element.style.left, '900px');
+  // Held by its right edge: vertical text grows in width, and ran off the screen
+  assert.equal(win.element.style.left, 'auto');
+  assert.equal(win.element.style.right, '290px');
   assert.equal(savedPos, null);  // horizontal windowPosition untouched
 
   win.settings = { subtitleStyle: 'plain', sourceLanguage: 'ja' };

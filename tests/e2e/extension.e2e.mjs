@@ -657,6 +657,22 @@ test('YouTube: the home page starts no job with a video in its corner, and the n
     await go('/watch?v=bbbbbbbbbbb', 'Next - YouTube');
     await until('the job of the next video', () => urls().length === 2);
     assert.equal(urls()[1], 'https://www.youtube.com/watch?v=bbbbbbbbbbb');
+    // Left while Yume still waits for a video: the one that then plays on the home page is not it
+    await yt.evaluate(() => document.querySelector('video').remove());
+    await go('/watch?v=ccccccccccc', 'Third - YouTube');
+    await yt.waitForTimeout(1500);
+    await yt.evaluate(() => {
+      history.pushState({}, '', '/');
+      const v = Object.assign(document.createElement('video'), { src: '/media.wav', muted: true });
+      v.style = 'width:400px;height:225px';
+      document.body.append(v);
+    });
+    await yt.waitForTimeout(3500);
+    const home = await send('GET_STATUS');
+    assert.deepEqual([home.active, home.error], [true, '']);
+    await go('/watch?v=ddddddddddd', 'Fourth - YouTube');
+    await until('the job of the fourth video', () => urls().length === 3);
+    assert.equal(urls()[2], 'https://www.youtube.com/watch?v=ddddddddddd');
   } finally {
     await yt.close();
     await context.unroute('https://www.youtube.com/**');

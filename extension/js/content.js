@@ -100,6 +100,7 @@
       if (state.window) state.window.updateStatus(PRESS_PLAY_STATUS, 'loading');
       video = await waitForVideo(Infinity);
     }
+    onUrlChange();  // the video found may be another page's by now
     if (seq !== startSeq) return { done: Promise.resolve() };  // stopped or superseded meanwhile
     if (youtubeListPage()) {
       state.active = false;
@@ -156,10 +157,7 @@
       state.window.updateStatus(rest ? '' : reason, 'loading');
     }
     state.video = null;
-    if (rest) {
-      startSeq++;  // a start() waiting for the last page's video must not take the one in the corner
-      return;
-    }
+    if (rest) return;
     try { await start({ patient: true, streamUrl }); } catch (e) {
       state.active = false;
       state.error = e.message;
@@ -183,6 +181,7 @@
     // Same YouTube video, other params (&t=, playlists): nothing to do
     const v = (u) => { try { return new URL(u).searchParams.get('v'); } catch (_e) { return null; } };
     if (v(prevUrl) && v(prevUrl) === v(url)) return;
+    startSeq++;  // a start() still waiting for the last page's video must not take this page's
     // Stop now: the old session would otherwise keep drawing the previous
     // video's lines over the new one until the restart below.
     if (state.session) {
@@ -191,6 +190,7 @@
     }
     if (state.window) {
       state.window.updateSubtitle('', '', '');
+      state.window.hideProgress();
       // A window that has shown lines ignores statuses: without this it stayed
       // blank until the restart below (1.5-4 s later)
       state.window.isPlaying = false;

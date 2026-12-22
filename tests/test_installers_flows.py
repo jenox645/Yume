@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import sys
+import subprocess
 import tarfile
 import types
 import zipfile
@@ -102,6 +103,20 @@ class TestArchives:
         z = self._zip(tools / "ffmpeg.zip", ["b/bin/ffmpeg.exe", "b/bin/ffprobe.exe", "b/bin/ffplay.exe", "b/doc.txt"])
         inst._extract_ffmpeg(z)
         assert sorted(p.name for p in tools.iterdir()) == ["ffmpeg.exe", "ffprobe.exe"]  # and the archive is gone
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows permissions")
+    def test_ffmpeg_gets_the_permissions_of_tools(self, tools):
+        """Moved out of a temp folder, which Python closes to other accounts, it kept that
+        folder's: installed once as administrator, it could not be run without."""
+        subprocess.run(["icacls", str(tools), "/grant", "*S-1-1-0:(OI)(CI)RX"], check=True, capture_output=True)
+        inst._extract_ffmpeg(self._zip(tools / "ffmpeg.zip", ["b/bin/ffmpeg.exe"]))
+        (tools / "other.exe").write_text("x")
+
+        def access(name):
+            out = subprocess.run(["icacls", name], cwd=tools, capture_output=True, check=True).stdout
+            return sorted(out.replace(name.encode(), b"").split())
+
+        assert access("ffmpeg.exe") == access("other.exe")
 
     def test_ffmpeg_tar_never_writes_outside_tools(self, tools, monkeypatch):
         monkeypatch.setattr(inst, "IS_WIN", False)

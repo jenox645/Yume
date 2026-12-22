@@ -36,7 +36,7 @@ htmlcov/
 .ruff_cache/
 
 # ── Yume: user config (each user has their own settings) ──
-config/yume_config.json
+yume_config.json*
 config/blacklist.json
 config/yume_cache.db*
 config/service.json
@@ -67,6 +67,8 @@ tools/ffprobe.exe
 tools/deno
 tools/deno.exe
 tools/bgutil-ytdlp-pot-provider/
+tools/*.part
+tools/tmp*/
 tools/llama.cpp/
 tools/whisper.cpp/
 tools/llama.cpp.new/

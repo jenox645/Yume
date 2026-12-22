@@ -476,6 +476,7 @@ def test_vocals_are_separated_after_the_preview_not_during_it(pipeline):
 )
 def test_videos_filed_as_talk_are_not_separated(pipeline, category, separated):
     job = _job.Job(("v", "ar", "", "m+htdemucs"), {"language": "ar", "url": "https://x/a"})
+    pipeline.jobs.jobs[job.id] = job
     with (
         patch.object(_stream, "stream_category", return_value=category),
         patch.object(_separate, "read_stereo", return_value=None) as read,
@@ -854,10 +855,30 @@ def test_a_video_deleted_from_history_is_heard_again(pipeline):
     first = pipeline.jobs.create(PARAMS)
     other = pipeline.jobs.create({**PARAMS, "video_id": "other"})
     _run(pipeline.jobs, first)
+    pipeline.jobs.leave(first)
     pipeline.jobs.delete_video(first.video_key)
     assert _state.store.get_transcripts(first.video_key, "ja", first.model) == {}
     assert pipeline.jobs.get(first.id) is None and pipeline.jobs.get(other.id) is other
     assert pipeline.jobs.create(PARAMS) is not first
+
+
+def test_deleting_the_video_on_screen_does_not_bring_it_back(pipeline):
+    # Its page got a 404, made the job again, and the video was downloaded and back in History
+    job = pipeline.jobs.create(PARAMS)
+    _run(pipeline.jobs, job)
+    pipeline.jobs.delete_video(job.video_key)
+    assert pipeline.jobs.get(job.id) is job  # the page keeps its lines
+    assert _state.store.library() == []
+    assert pipeline.jobs.create(PARAMS) is not job  # turned on again: heard again
+
+
+def test_no_job_is_made_from_a_video_being_deleted(pipeline):
+    job = pipeline.jobs.create(PARAMS)
+    _run(pipeline.jobs, job)
+    held = []
+    with patch.object(_state.store, "delete_video", side_effect=lambda key: held.append(pipeline.jobs.lock.locked())):
+        pipeline.jobs.delete_video(job.video_key)
+    assert held == [True]
 
 
 def test_library_export_shows_a_long_line_heard_by_both_regions_once(pipeline):

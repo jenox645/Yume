@@ -184,7 +184,7 @@ def save_config(cfg: dict) -> None:
         on_disk = {}
         kept = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.broken")
         shutil.copyfile(CONFIG_FILE, kept)
-        print(f"  !  Yume could not read your old config file. It is kept as {kept}")
+        print(f"  !  Your config file had a mistake in it. The old file is kept as {kept}")
     if isinstance(on_disk, dict) and _loaded:
         for key, value in on_disk.items():
             if key in _loaded and value != _loaded[key] and cfg.get(key) == _loaded[key]:
