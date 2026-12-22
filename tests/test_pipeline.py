@@ -1211,6 +1211,18 @@ def test_a_cache_that_cannot_be_written_does_not_stop_the_translator(pipeline, w
     assert snap["segments"] and all(s[field] for s in snap["segments"])
 
 
+@pytest.mark.parametrize("device, timed", [("cuda", True), ("cpu", False)])
+def test_words_are_timed_on_the_gpu_only(pipeline, monkeypatch, device, timed):
+    """On the CPU it took as long as hearing the region: every line came later, for one style."""
+    calls = []
+    monkeypatch.setattr(_align, "word_times", lambda *a: calls.append(a) or {})
+    monkeypatch.setattr(_state, "device", device)
+    job = _job.Job(("v", "ja", "", "m"), {"language": "ja"})
+    job.regions = [(0.0, 10.0)]
+    pipeline.jobs._time_words(job, 0, [0.0], 0.0)
+    assert bool(calls) is timed
+
+
 @pytest.mark.parametrize("write", ["put_video", "put_transcript", "put_word_times"])
 def test_a_cache_that_cannot_be_written_does_not_cost_the_lines(pipeline, monkeypatch, write):
     # A full disk: the video failed, or its regions did, with their lines already heard

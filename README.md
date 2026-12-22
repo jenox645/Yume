@@ -21,7 +21,7 @@ Press one button in your browser. Yume starts by itself, and stops by itself whe
 
 <img src="docs/images/in-use.jpg" alt="Yume on a Japanese song: the line, its reading and its English translation over the video, with the popup open" width="100%">
 
-Six subtitle styles. Pick one in the Look tab. Karaoke lights each word as it is sung, and Vertical is for Japanese and Chinese.
+Six subtitle styles. Pick one in the Look tab. Karaoke lights each word as it is sung (with an NVIDIA card; elsewhere it sweeps over the line), and Vertical is for Japanese and Chinese.
 
 <img src="docs/images/subtitle-styles.png" alt="One line of a song in six styles: plain box, outline, paper slip, night, karaoke and vertical" width="100%">
 

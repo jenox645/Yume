@@ -5,6 +5,8 @@
 - **One click to the right language:** when a video sounds like another language than the one picked, the notice has a button ("Switch to Korean") that changes it and starts again. A language Yume does not offer gets a hint to try Auto-detect.
 - **More shortcuts:** Alt+, and Alt+. show the subtitles 0.3 s earlier or later, Alt+U hides or shows the translation, and the window says what changed. Hiding the translation no longer starts the video over. The popup lists the keys and where to change them.
 - **Ctrl + mouse wheel** over the subtitles makes the text bigger or smaller.
+- **Sooner lines without a graphics card:** on the processor, timing each word for the Karaoke style took as long as hearing the video, for every style. Karaoke now sweeps over the line there, and the time goes to the next lines.
+- **No login:** Settings → YouTube auth can now be set so that Yume never reads your browser's cookies. Before, a refused download tried them whatever was picked.
 - **The Yume icon shows the state of each tab:** "on" with subtitles on, "!" when they stopped with an error.
 - **The popup says what the server is doing:** under the name it now reads Offline, Starting, Loading speech model, Ready with subtitles off, or Ready with the translator offline, instead of "Asleep" for all of them. The Models tab writes GPU (CUDA) and llama.cpp instead of internal names.
 - **Progress without hovering:** "Listening 2/8" stays visible over the video while Yume works. Before, it only showed with the pointer on the subtitles.

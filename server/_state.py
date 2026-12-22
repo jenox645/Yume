@@ -60,7 +60,7 @@ model_switch_lock = threading.Lock()
 vocal_isolation = True
 
 # ── YouTube auth ──────────────────────────────────────────────────────────────
-youtube_auth_method = "cookies"  # "cookies" or "deno"
+youtube_auth_method = "cookies"  # "cookies", "deno" or "none" (never read cookies)
 cookies_browser = "chrome"
 
 # ── Translation server settings (the server calls the LLM itself) ─────────────

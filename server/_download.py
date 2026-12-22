@@ -229,10 +229,11 @@ def _with_cookies_hint(error):
 def _build_download_strategies(is_yt):
     """Return the ordered list of (label, extra_args) yt-dlp auth strategies."""
     cookie_args = []
-    try:
-        cookie_args = ["--cookies-from-browser", _ytdlp.resolve_browser_cookies()]
-    except Exception:
-        pass
+    if _state.youtube_auth_method != "none":  # "No login": the browser's cookies are never read
+        try:
+            cookie_args = ["--cookies-from-browser", _ytdlp.resolve_browser_cookies()]
+        except Exception:
+            pass
 
     strategies = []
     if is_yt:
