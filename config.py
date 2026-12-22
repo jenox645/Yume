@@ -235,6 +235,7 @@ def config_export(cfg: dict, path: Path | str | None = None) -> bool:
     try:
         export = dict(cfg)
         export.pop("gguf_model_path", None)
+        export.pop("translation_api_key", None)  # a secret: the file is made to be passed on
         path.write_text(json.dumps(export, indent=2), encoding="utf-8")
         print(f"  +  Config exported to {path.name}")
         return True
@@ -255,6 +256,7 @@ def config_import(path: Path | str) -> dict | None:
             print("  x  Invalid config file (not a JSON object)")
             return None
         merged = dict(DEFAULT_CONFIG)
+        merged["translation_api_key"] = load_config()["translation_api_key"]  # an export leaves it out
         merged.update(data)
         save_config(merged)
         print(f"  +  Config imported from {path.name}")

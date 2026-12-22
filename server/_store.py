@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS videos (
     video_key TEXT PRIMARY KEY,
     url TEXT, title TEXT, duration REAL,
     regions TEXT,            -- JSON [[start, end], ...] planned from the full audio
-    last_used REAL
+    last_used REAL,
+    category TEXT            -- the site's: a talk's vocals are not separated (_separate.py)
 );
 CREATE TABLE IF NOT EXISTS transcripts (
     video_key TEXT, language TEXT, model TEXT,
@@ -74,6 +75,8 @@ class Store:
         try:
             db.execute("PRAGMA quick_check").fetchone()
             db.executescript(_SCHEMA)
+            if "category" not in {row[1] for row in db.execute("PRAGMA table_info(videos)")}:  # an older cache
+                db.execute("ALTER TABLE videos ADD COLUMN category TEXT")
             db.commit()
         except sqlite3.DatabaseError:
             db.close()
@@ -92,16 +95,20 @@ class Store:
     # ── videos ────────────────────────────────────────────────────────────────
 
     def get_video(self, video_key):
-        rows = self._q("SELECT url, title, duration, regions FROM videos WHERE video_key=?", (video_key,))
+        rows = self._q("SELECT url, title, duration, regions, category FROM videos WHERE video_key=?", (video_key,))
         if not rows:
             return None
-        url, title, duration, regions = rows[0]
+        url, title, duration, regions, category = rows[0]
         return {
             "url": url,
             "title": title,
             "duration": duration,
             "regions": [tuple(r) for r in json.loads(regions)] if regions else None,
+            "category": category or "",
         }
+
+    def put_category(self, video_key, category):
+        self._w("UPDATE videos SET category=? WHERE video_key=?", (category, video_key))
 
     def put_video(self, video_key, url, title, duration, regions):
         self._writes += 1

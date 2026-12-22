@@ -2,6 +2,11 @@
 
 ### Unreleased
 
+- **A talk you already watched opens at once:** with vocal isolation on, a finished talk under 10 minutes was downloaded again at every visit, to find out again that nobody sings in it. Yume now remembers the site's category.
+- **Starting in the middle of a video without a graphics card:** Whisper spent about 20 s on a preview whose lines were then dropped. It now goes straight to the lines you need.
+- **Songs start showing lines sooner when YouTube refuses the preview:** now and then it turns one download down and takes the next. The preview now asks once more, and the log says why it failed.
+- **Linux clocks:** when the clock was put right after Yume had started (a PC that also runs Windows, a board without a battery), Stop did nothing and Start could run Yume twice.
+- **Exported settings leave out your translation API key.** Importing them keeps the key already on that PC.
 - **One click to the right language:** when a video sounds like another language than the one picked, the notice has a button ("Switch to Korean") that changes it and starts again. A language Yume does not offer gets a hint to try Auto-detect.
 - **More shortcuts:** Alt+, and Alt+. show the subtitles 0.3 s earlier or later, Alt+U hides or shows the translation, and the window says what changed. Hiding the translation no longer starts the video over. The popup lists the keys and where to change them.
 - **Ctrl + mouse wheel** over the subtitles makes the text bigger or smaller.

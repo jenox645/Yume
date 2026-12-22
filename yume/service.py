@@ -126,7 +126,19 @@ def _start_time(pid: int) -> float | None:
     return time.time() - (((days * 24 + hours) * 60 + minutes) * 60 + seconds)
 
 
-def _supervisor_alive(pid: int | None, record: Path) -> bool:
+def _start_id(pid: int) -> str:
+    """What no other process has, on Linux: this boot, and when in it the process started.
+    Unlike _start_time it does not move when the clock is put right. "" if unknown."""
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        # After the program's name, which can hold spaces and brackets: field 22 of the line
+        ticks = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[19]
+    except (OSError, IndexError):
+        return ""
+    return f"{boot}:{ticks}"
+
+
+def _supervisor_alive(pid: int | None, record: Path, start_id: str = "") -> bool:
     """True if the supervisor that wrote its PID into `record` still runs.
 
     Shutting the computer down leaves the file behind, and another program can
@@ -139,6 +151,8 @@ def _supervisor_alive(pid: int | None, record: Path) -> bool:
         return False
     if not pid or not pid_alive(pid):
         return False
+    if start_id:
+        return _start_id(pid) == start_id
     started = _start_time(pid)
     if started is None:
         return not IS_WIN
@@ -240,7 +254,7 @@ def read_state() -> dict:
     if not isinstance(data, dict) or "state" not in data:
         return {"state": "stopped"}
     pid = data.get("pid")
-    if not (isinstance(pid, int) and _supervisor_alive(pid, STATE_FILE)):
+    if not (isinstance(pid, int) and _supervisor_alive(pid, STATE_FILE, data.get("start_id", ""))):
         if data.get("state") == "error":
             return {"state": "stopped", "last_error": data.get("message", "")}
         return {"state": "stopped"}
@@ -249,7 +263,8 @@ def read_state() -> dict:
 
 def _write_state(pid: int | None = None, **fields) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    data = {"pid": pid or os.getpid(), **fields}
+    pid = pid or os.getpid()
+    data = {"pid": pid, "start_id": _start_id(pid), **fields}
     tmp = STATE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
     tmp.replace(STATE_FILE)
@@ -262,6 +277,15 @@ def mark_starting(pid: int) -> None:
         _write_state(pid=pid, state="starting", message="Starting Yume…")
 
 
+def _lock_owner() -> tuple[int, str]:
+    """The PID in the lock file, and its _start_id; (0, "") when there is none to read."""
+    try:
+        pid, _, start_id = LOCK_FILE.read_text(encoding="utf-8").strip().partition(" ")
+        return int(pid), start_id
+    except (OSError, ValueError):
+        return 0, ""
+
+
 def _acquire_lock() -> bool:
     """One supervisor at a time: atomically create the lock file (a lock left
     by a process that no longer runs is taken over)."""
@@ -270,25 +294,22 @@ def _acquire_lock() -> bool:
         try:
             fd = os.open(LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            try:
-                owner = int(LOCK_FILE.read_text(encoding="utf-8").strip() or 0)
-            except (OSError, ValueError):
-                owner = 0
-            if owner != os.getpid() and _supervisor_alive(owner, LOCK_FILE):
+            owner, start_id = _lock_owner()
+            if owner != os.getpid() and _supervisor_alive(owner, LOCK_FILE, start_id):
                 return False
             LOCK_FILE.unlink(missing_ok=True)  # stale
             continue
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()))
+            f.write(f"{os.getpid()} {_start_id(os.getpid())}".strip())
         return True
     return False
 
 
 def _release_lock() -> None:
     try:
-        if int(LOCK_FILE.read_text(encoding="utf-8").strip() or 0) == os.getpid():
+        if _lock_owner()[0] == os.getpid():
             LOCK_FILE.unlink()
-    except (OSError, ValueError):
+    except OSError:
         pass
 
 

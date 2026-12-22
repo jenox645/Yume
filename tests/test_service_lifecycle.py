@@ -217,7 +217,7 @@ class TestDamagedStateFiles:
     def test_a_lock_that_is_not_a_pid_is_taken_over(self, state_dir):
         service.LOCK_FILE.write_text("garbage")
         assert service._acquire_lock()
-        assert service.LOCK_FILE.read_text() == str(os.getpid())
+        assert service._lock_owner()[0] == os.getpid()
 
     def test_only_the_owner_releases_the_lock(self, state_dir):
         service.LOCK_FILE.write_text("1")

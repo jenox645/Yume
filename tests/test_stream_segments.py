@@ -288,6 +288,37 @@ def test_a_segment_without_audio_cleans_up(monkeypatch, seg_dir, kw):
     assert not any(Path(d).exists() for d in seg_dir) and seen.download.stopped
 
 
+@pytest.mark.parametrize("answers, tries, heard", [([1, 0], 2, True), ([1, 1], 2, False), ([0], 1, True)])
+def test_a_refused_segment_is_asked_for_once_more(monkeypatch, seg_dir, capsys, answers, tries, heard):
+    # YouTube refuses a download now and then: without its preview a song shows nothing
+    # until its vocals are separated
+    _pipe(monkeypatch)
+    asked = []
+
+    def popen(cmd, **kw):
+        asked.append(cmd)
+        kw["stderr"].write(b"ERROR: HTTP Error 403: Forbidden")
+        return _Download()
+
+    def run(cmd, **kw):
+        Path(cmd[-1]).write_bytes(b"x" * 1000)
+        return _reply(returncode=answers[len(asked) - 1], stderr=b"Invalid data")
+
+    monkeypatch.setattr(_stream.subprocess, "Popen", popen)
+    monkeypatch.setattr(_stream.subprocess, "run", run)
+    path = _stream.download_audio_segment("https://www.youtube.com/watch?v=abc", 0, 30)
+    assert len(asked) == tries and bool(path) is heard
+    assert ("403" in capsys.readouterr().out) is (1 in answers)  # the reason, not ffmpeg's confusion
+
+
+def test_a_segment_past_the_end_is_not_asked_for_again(monkeypatch, seg_dir):
+    seen = _pipe(monkeypatch, audio=b"x" * 78)
+    popen, asked = _stream.subprocess.Popen, []
+    monkeypatch.setattr(_stream.subprocess, "Popen", lambda cmd, **kw: asked.append(cmd) or popen(cmd, **kw))
+    assert _stream.download_audio_segment("https://www.youtube.com/watch?v=abc", 9000, 30) is None
+    assert len(asked) == 1 and seen.download.stopped
+
+
 @pytest.mark.parametrize("error", [subprocess.TimeoutExpired("ffmpeg", 60), OSError("no ffmpeg")])
 def test_a_segment_that_blows_up_cleans_up(monkeypatch, seg_dir, error):
     seen = _pipe(monkeypatch, error=error)
