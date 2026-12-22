@@ -133,16 +133,19 @@ def download_audio_segment(url, start_time, duration):
     path = None
     try:
         path = _pipe_segment(url, start_time, duration, output_path)
+        if path is None:  # now and then YouTube refuses a download and takes the next one (_download.py)
+            path = _pipe_segment(url, start_time, duration, output_path)
     except subprocess.TimeoutExpired:
         print("[Yume] Download timed out")
     except Exception as e:
         print(f"[Yume] Download error: {e}")
-    if path is None:
+    if not path:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-    return path
+    return path or None
 
 
 def _pipe_segment(url, start_time, duration, output_path):
+    """The path, None when the download could not be read, "" when it has nothing there."""
     print(f"[Yume] Reading {duration}s from {start_time:.0f}s of the download...")
     ytdlp = [
         *_ytdlp.ytdlp_cmd(), "--quiet", "--no-warnings", "--format", "bestaudio/best", "--no-playlist",
@@ -153,14 +156,17 @@ def _pipe_segment(url, start_time, duration, output_path):
         "ffmpeg", "-y", "-loglevel", "error", "-i", "pipe:0", "-ss", str(start_time), "-t", str(duration),
         *_WAV_16K_MONO, output_path,
     ]  # fmt: skip
-    download = subprocess.Popen(ytdlp, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    try:
-        result = subprocess.run(ffmpeg, stdin=download.stdout, capture_output=True, timeout=PIPE_TIMEOUT_S)
-    finally:
-        download.stdout.close()
-        download.terminate()
-        download.wait(timeout=10)
-    if result.returncode == 0 and os.path.getsize(output_path) > _WAV_HEADER:
-        return output_path
-    print(f"[Yume] Could not read the download: {result.stderr[-200:].decode('utf-8', 'replace')}")
+    with tempfile.TemporaryFile() as said:
+        download = subprocess.Popen(ytdlp, stdout=subprocess.PIPE, stderr=said)
+        try:
+            result = subprocess.run(ffmpeg, stdin=download.stdout, capture_output=True, timeout=PIPE_TIMEOUT_S)
+        finally:
+            download.stdout.close()
+            download.terminate()
+            download.wait(timeout=10)
+        said.seek(0)
+        why = said.read()[-300:] or result.stderr[-200:]
+    if result.returncode == 0:
+        return output_path if os.path.getsize(output_path) > _WAV_HEADER else ""
+    print(f"[Yume] Could not read the download: {why.decode('utf-8', 'replace').strip()}")
     return None
