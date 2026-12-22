@@ -26,7 +26,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent.parent / "server"))
 
-import _api  # noqa: E402
 import _jobs  # noqa: E402
 import _online  # noqa: E402
 import _settings  # noqa: E402
@@ -359,21 +358,6 @@ def test_each_key_goes_to_its_own_place_only(state):
     assert (s["model"], s["api_key"]) == ("lm", "local")
     _settings.load_live_config({"online_url": 5, "online_api_key": None})
     assert _state.online_url == "" and _state.online_api_key == ""
-
-
-def test_the_api_names_the_service_but_never_the_key(state):
-    _settings.load_live_config(
-        {"translation_backend": "online", "online_url": URL, "online_model": "om", "online_api_key": KEY}
-    )
-    headers = {"X-API-Token": _state.API_TOKEN, "Host": "127.0.0.1:5001"}
-    with patch.object(_online, "_open", side_effect=AssertionError("asked")):
-        client = _api.app.test_client()
-        health_reply = client.get("/health", headers=headers)
-        models = client.get("/translation/models", headers=headers)
-    assert health_reply.get_json()["translation_address"] == "api.example.com"
-    assert [m["name"] for m in models.get_json()["models"]] == ["om"]
-    assert "sent to api.example.com" in models.get_json()["note"]
-    assert KEY not in health_reply.get_data(as_text=True) + models.get_data(as_text=True)
 
 
 @pytest.fixture

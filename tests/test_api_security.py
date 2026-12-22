@@ -138,3 +138,36 @@ def test_cors_is_only_for_extension_origins(results):
 
 def test_request_bodies_are_capped(results):
     assert results["huge_body"]["code"] == 413
+
+
+_ONLINE_CHILD = r"""
+import json, sys, types
+sys.path.insert(0, sys.argv.pop(1))
+sys.modules.setdefault("faster_whisper", types.SimpleNamespace(WhisperModel=None))
+import _api, _online, _settings, _state
+
+def asked(*_a):
+    raise AssertionError("the service was asked")
+
+_online._open = asked  # neither route may cost a request
+_api._ytdlp.check_ytdlp = lambda: True
+_settings.load_live_config({"translation_backend": "online", "online_url": "https://api.example.com/v1",
+                            "online_model": "om", "online_api_key": "sk-secret"})
+client = _api.app.test_client()
+headers = {"X-API-Token": _state.API_TOKEN}
+print(json.dumps([client.get(p, headers=headers, base_url="http://127.0.0.1:5001").get_json()
+                  for p in ("/health", "/translation/models")]))
+"""
+
+
+def test_an_online_translator_is_named_but_its_key_is_not():
+    out = subprocess.run(
+        [sys.executable, "-c", _ONLINE_CHILD, str(ROOT / "server")],
+        capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=ROOT,
+    )  # fmt: skip
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert "sk-secret" not in out.stdout + out.stderr
+    health, models = json.loads(out.stdout.strip().splitlines()[-1])
+    assert health["translation_address"] == "api.example.com"
+    assert [m["name"] for m in models["models"]] == ["om"]
+    assert "sent to api.example.com" in models["note"]
