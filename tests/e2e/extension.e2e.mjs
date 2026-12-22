@@ -156,6 +156,25 @@ async function overlayParts(boxes = false) {
   } finally { await cdp.detach(); }
 }
 
+const settings = () => worker.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+const shortcut = (command) => worker.evaluate((c) => globalThis.onShortcut(c), command);  // what its keys run
+
+// What the toolbar icon shows for the video's tab
+const badge = () => worker.evaluate(async (url) => {
+  const tab = (await chrome.tabs.query({})).find((t) => t.url?.startsWith(url));
+  return chrome.action.getBadgeText({ tabId: tab.id });
+}, `http://127.0.0.1:${pagePort}/`);
+
+// The accessible name of what has the keyboard focus, also inside the overlay
+async function focusedName() {
+  const cdp = await context.newCDPSession(page);
+  try {
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const focused = nodes.filter((n) => n.properties?.some((p) => p.name === 'focused' && p.value.value)).map((n) => n.name?.value);
+    return focused.at(-1) || '';
+  } finally { await cdp.detach(); }
+}
+
 const extensionId = () => new URL(worker.url()).host;
 
 // The popup in a tab of its own, with the video tab in front again: the
@@ -366,10 +385,43 @@ test('the wrong-language notice stays on screen while lines play', async () => {
   await until('the notice cleared', async () => (await overlay()).notice === '');
 });
 
+test('the notice\'s button switches the language, in every style, also from the keyboard', async () => {
+  await page.bringToFront();
+  await page.mouse.move(5, 5);  // not over the window
+  await setSettings({ sourceLanguage: 'zh' });  // the fake Whisper hears Japanese
+  const inside = async (gap) => {
+    const p = await overlayParts(true);
+    const [b, w] = [p['notice-switch']?.box, p['subtitle-window']?.box];
+    return b && p['subtitle-window'].attrs['data-empty'] === String(gap)
+      && b.w > 20 && b.h > 20 && b.x >= w.x && b.y >= w.y && b.x + b.w <= w.x + w.w && b.y + b.h <= w.y + w.h;
+  };
+  for (const subtitleStyle of ['plain', 'outline', 'slip', 'night', 'karaoke', 'vertical']) {
+    await setSettings({ subtitleStyle });
+    await seek(21.5);  // line 5
+    await until(`the button, ${subtitleStyle}`, () => inside(false));
+    await seek(60);  // between two lines
+    await until(`the button in a gap, ${subtitleStyle}`, () => inside(true));
+  }
+  assert.equal((await overlayParts())['notice-switch'].text, 'Switch to Japanese');
+
+  // As players do: Space is play and pause, whatever has the focus
+  await page.evaluate(() => document.addEventListener('keydown', (e) => { if (e.key === ' ') e.preventDefault(); }));
+  for (let i = 0; i < 10 && await focusedName() !== 'Switch to Japanese'; i++) await page.keyboard.press('Tab');
+  assert.equal(await focusedName(), 'Switch to Japanese');
+  const before = jobsCreated().length;
+  await page.keyboard.press(' ');
+  await until('a new job for Japanese', () => jobsCreated().length > before && jobsCreated().at(-1).language === 'ja');
+  assert.equal((await settings()).sourceLanguage, 'ja');
+  const p = await overlayParts(true);
+  assert.deepEqual([p['subtitle-notice'].box, p['notice-switch'].box], [null, null]);
+  await setSettings({ subtitleStyle: 'plain' });
+});
+
 test('in-page navigation starts a job for the new video', async () => {
   await page.evaluate(() => { history.pushState({}, '', '/watch?v=two'); document.title = 'Second Song - YouTube'; });
   const job = await until('POST /jobs for the new page', () => jobsCreated().find((j) => /v=two/.test(j.video_id)));
   assert.equal(job.title, 'Second Song');
+  assert.equal(await badge(), 'on');  // the tab is the same, and so are its subtitles
 });
 
 test('the new video\'s title is used even when the page sets it after the URL', async () => {
@@ -570,6 +622,82 @@ test('the keyboard shortcut toggles the subtitles on the active tab', async () =
   await until('line 9 after the shortcut', async () => (await overlay()).english === 'Line 9');
 });
 
+test('shortcuts move the timing and hide the translation, without a new job', async () => {
+  // The browser took the suggested keys
+  const keys = await worker.evaluate(async () => (await chrome.commands.getAll()).filter((c) => c.shortcut).map((c) => c.name));
+  assert.deepEqual(keys.sort(), ['subtitles-earlier', 'subtitles-later', 'toggle-subtitles', 'toggle-translation']);
+  const jobs = jobsCreated().length;
+  const message = async () => (await overlayParts())['subtitle-message']?.text;
+  await seek(33.1);  // line 8 starts at 33 s
+  await until('line 8', async () => (await overlay()).english === 'Line 8');
+  await shortcut('subtitles-later');
+  await until('the message', async () => await message() === 'Subtitles 0.3 s later');
+  await until('line 8 not yet due', async () => (await overlay()).english === '');
+  assert.equal((await settings()).timingOffset, 3);
+  await shortcut('subtitles-earlier');
+  await until('line 8 again', async () => (await overlay()).english === 'Line 8');
+  assert.equal(await message(), 'Subtitles on time');
+
+  await shortcut('toggle-translation');
+  await until('only the original', async () => { const o = await overlay(); return o.english === '' && o.original === '第8行です'; });
+  assert.equal(await message(), 'Translation hidden');
+  assert.equal((await settings()).showEnglish, false);
+  await shortcut('toggle-translation');
+  await until('the translation back', async () => (await overlay()).english === 'Line 8');
+  await until('the message gone', async () => await message() === '');
+  assert.equal(jobsCreated().length, jobs);
+
+  await shortcut('toggle-subtitles');  // off: the others do nothing
+  await shortcut('subtitles-later');
+  await shortcut('toggle-translation');
+  await sleep(300);
+  const s = await settings();
+  assert.deepEqual([s.timingOffset, s.showEnglish], [0, true]);
+  await shortcut('toggle-subtitles');
+  await seek(37.5);
+  await until('line 9', async () => (await overlay()).english === 'Line 9');
+});
+
+test('Ctrl + wheel over the window resizes the lines and saves once; the plain wheel scrolls the page', async () => {
+  await page.evaluate(() => {
+    const tall = document.createElement('div');
+    tall.id = 'tall';
+    tall.style.height = '4000px';
+    document.body.appendChild(tall);
+    document.addEventListener('wheel', (e) => { document.body.dataset.wheel = `${e.ctrlKey} ${e.defaultPrevented}`; });
+  });
+  await worker.evaluate(() => {
+    globalThis.saves = 0;
+    chrome.storage.onChanged.addListener((c) => { if (c.settings) globalThis.saves++; });
+  });
+  const sizes = async () => {
+    const p = await overlayParts();
+    return ['original', 'romaji', 'english'].map((n) => /font-size: (\d+)px/.exec(p[`subtitle-${n}`].attrs.style)[1]).join(' ');
+  };
+  assert.equal(await sizes(), '19 13 14');
+  const line = (await overlayParts(true))['subtitle-original'].box;
+  await page.mouse.move(line.x + line.w / 2, line.y + line.h / 2);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 5; i++) await page.mouse.wheel(0, -100);
+  await until('bigger lines', async () => await sizes() === '24 18 19');
+  assert.equal(await page.evaluate(() => document.body.dataset.wheel), 'true true');  // no page zoom
+  await until('the sizes saved', async () => (await settings()).originalFontSize === 24);
+  await sleep(700);
+  assert.equal(await worker.evaluate(() => globalThis.saves), 1);
+  const popup = await openPopup();
+  await until('the popup\'s sizes', () => popup.evaluate(() => ['original', 'romaji', 'translation']
+    .map((n) => document.getElementById(`${n}FontSize`).value).join(' ') === '24 18 19'));
+  for (let i = 0; i < 5; i++) await page.mouse.wheel(0, 100);
+  await until('an open popup follows', () => popup.evaluate(() => document.getElementById('originalFontSize').value === '19'));
+  await popup.close();
+  await page.keyboard.up('Control');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollTop), 0);
+  await page.mouse.wheel(0, 300);
+  await until('the page scrolled', () => page.evaluate(() => document.documentElement.scrollTop > 0));
+  assert.equal(await sizes(), '19 13 14');
+  await page.evaluate(() => { document.documentElement.scrollTop = 0; document.getElementById('tall').remove(); });
+});
+
 test('in fullscreen the window moves into the fullscreen element, and back after', async () => {
   await page.bringToFront();
   await page.evaluate(() => {
@@ -618,9 +746,11 @@ test('popup: Diagnostics shows the job and its log; Export and Download Log save
 });
 
 test('Disable stops the session', async () => {
+  assert.equal(await badge(), 'on');
   const r = await toTab({ action: 'TOGGLE_SUBTITLES' });
   assert.equal(r.active, false);
   assert.equal((await toTab({ action: 'GET_STATUS' })).active, false);
+  await until('the badge gone', async () => await badge() === '');
 });
 
 test('YouTube: the home page starts no job with a video in its corner, and the next video is followed', async () => {
@@ -689,6 +819,7 @@ test('Enable with Yume not running says how to start it', async () => {
     return /not running/i.test(v.status || '') ? v : null;
   }, 20000);
   assert.match(o.status, /START_YUME|autostart on/);
+  assert.equal(await badge(), '!');
   await setSettings({ whisperUrl: `http://127.0.0.1:${serverPort}` });
 });
 
@@ -703,4 +834,11 @@ test('a custom window title shows as soon as the window opens', async () => {
   assert.equal((await overlay()).title, 'My Subs');
   await toTab({ action: 'TOGGLE_SUBTITLES' });
   await setSettings({ windowTitle: 'Yume' });
+});
+
+test('a reloaded tab has no badge', async () => {
+  await toTab({ action: 'TOGGLE_SUBTITLES' });
+  await until('the badge', async () => await badge() === 'on');
+  await page.reload();
+  await until('no badge', async () => await badge() === '');
 });

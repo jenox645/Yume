@@ -6,12 +6,17 @@
 // elements (and site CSS leaked into the overlay).
 // ============================================================================
 
-// [selector, settings prefix, default size (px), default colour] of each line
+// [selector, settings prefix, default size (px), default colour, smallest and
+// largest size] of each line: the popup's defaults and limits
 const LINE_STYLES = [
-  ['.subtitle-original', 'original', 19, '#ffffff'],
-  ['.subtitle-romaji', 'romaji', 13, '#ffc88c'],
-  ['.subtitle-english', 'translation', 14, '#b4beff'],
+  ['.subtitle-original', 'original', 19, '#ffffff', 12, 36],
+  ['.subtitle-romaji', 'romaji', 13, '#ffc88c', 10, 28],
+  ['.subtitle-english', 'translation', 14, '#b4beff', 10, 28],
 ];
+// Ctrl + wheel: 1 px per this much travel. A mouse sends about 100 a notch, a trackpad pinch many small ones
+const WHEEL_STEP = 40;
+const SAVE_SIZES_MS = 500;
+const MESSAGE_MS = 2000;
 
 // '#rrggbb' → [r, g, b]; an unreadable channel takes the default's
 function hexRGB(hex, fallback) {
@@ -198,11 +203,13 @@ class SubtitleWindow {
       </div>
       <div class="subtitle-content">
         <div class="subtitle-notice" style="display:none" role="status"></div>
+        <button class="notice-switch" style="display:none"></button>
         <div class="subtitle-status">Initializing...</div>
         <div class="subtitle-original" style="display:none"></div>
         <div class="subtitle-romaji" style="display:none"></div>
         <div class="subtitle-english" style="display:none"></div>
       </div>
+      <div class="subtitle-message" role="status"></div>
       <div class="ready-toast" style="display:none">Ready \u2713</div>
       <div class="resize-handle"></div>
     `;
@@ -275,6 +282,12 @@ class SubtitleWindow {
     this.element.querySelector('.close-btn').addEventListener('click', () => this.close());
     this.element.querySelector('.minimize-btn').addEventListener('click', () => this.toggleMinimize());
 
+    this.element.addEventListener('wheel', (e) => this.resizeText(e), { passive: false });
+    // Players take Space and Enter for play and pause: on a button of ours they press it
+    const keepKey = (e) => { if ([' ', 'Enter'].includes(e.key) && e.target.closest('button')) e.stopPropagation(); };
+    this.element.addEventListener('keydown', keepKey);
+    this.element.addEventListener('keyup', keepKey);
+
     const header = this.element.querySelector('.subtitle-header');
     header.addEventListener('mousedown', (e) => this.startDrag(e));
     const resizeHandle = this.element.querySelector('.resize-handle');
@@ -289,7 +302,7 @@ class SubtitleWindow {
 
     this._onStorageChanged = (changes) => {
       if (changes.settings) {
-        this.settings = changes.settings.newValue || {};
+        this.settings = { ...changes.settings.newValue, ...this._newSizes };
         this.applyCustomStyles();
 
         // Badge visibility follows the counter setting immediately
@@ -526,12 +539,42 @@ class SubtitleWindow {
   showError(message) { this.isPlaying = false; this.hideProgress(); this.updateStatus(message, 'error'); }
 
   // A hint about the whole video (it sounds like another language than the one
-  // picked), shown above the lines while they play; '' hides it
-  showNotice(message) {
+  // picked), shown above the lines while they play; '' hides it. With the code of the
+  // language heard, a button picks it: content.js then restarts the job.
+  showNotice(message, language = '') {
     const el = this.element?.querySelector('.subtitle-notice');
     if (!el) return;
     el.textContent = message || '';
-    el.style.display = message ? 'block' : 'none';
+    el.style.display = message ? '' : 'none';
+    const button = this.element.querySelector('.notice-switch');
+    button.style.display = language ? '' : 'none';
+    if (!language) return;
+    button.textContent = `Switch to ${new Intl.DisplayNames(['en'], { type: 'language' }).of(language)}`;
+    button.onclick = () => {
+      this.showNotice('');
+      SubtitleWindow.saveSettings(() => ({ sourceLanguage: language }));
+    };
+  }
+
+  // What a keyboard shortcut did, for a moment
+  showMessage(message) {
+    const el = this.element?.querySelector('.subtitle-message');
+    if (!el) return;
+    el.textContent = message;
+    clearTimeout(this._messageTimer);
+    this._messageTimer = setTimeout(() => { el.textContent = ''; }, MESSAGE_MS);
+  }
+
+  // Changes stored settings; resolves with all of them. change(settings) gives the
+  // changed ones. One at a time: a key pressed twice counts twice.
+  static saveSettings(change) {
+    const save = async () => {
+      const { settings = {} } = await chrome.storage.local.get(['settings']);
+      const changed = { ...settings, ...change(settings) };
+      await chrome.storage.local.set({ settings: changed });
+      return changed;
+    };
+    return (SubtitleWindow._saving = Promise.resolve(SubtitleWindow._saving).then(save, save));
   }
 
   showReady() {
@@ -593,6 +636,35 @@ class SubtitleWindow {
   }
   stopResize() { if (this.isResizing) { this.isResizing = false; this.savePosition(); } }
 
+  // Ctrl + wheel: the three lines bigger or smaller together. At the first one's
+  // limit all stop, so they keep their proportions on the way back.
+  resizeText(e) {
+    if (!e.ctrlKey) return;
+    e.preventDefault();  // the page would zoom
+    this._wheel = (this._wheel || 0) + e.deltaY;
+    if (Math.abs(this._wheel) < WHEEL_STEP) return;
+    const by = this._wheel < 0 ? 1 : -1;
+    this._wheel = 0;
+    const sizes = {};
+    for (const [, name, size, , min, max] of LINE_STYLES) {
+      const px = (this.settings[name + 'FontSize'] || size) + by;
+      if (px < min || px > max) return;
+      sizes[name + 'FontSize'] = px;
+    }
+    this._newSizes = sizes;
+    this.settings = { ...this.settings, ...sizes };
+    this.applyCustomStyles();
+    clearTimeout(this._sizesTimer);
+    this._sizesTimer = setTimeout(() => this._saveSizes(), SAVE_SIZES_MS);
+  }
+
+  _saveSizes() {
+    clearTimeout(this._sizesTimer);
+    const sizes = this._newSizes;
+    this._newSizes = null;
+    if (sizes) SubtitleWindow.saveSettings(() => sizes);
+  }
+
   savePosition() {
     if (this._look === 'vertical') return;
     chrome.storage.local.set({ windowPosition: {
@@ -610,6 +682,7 @@ class SubtitleWindow {
     }
   }
   close() {
+    this._saveSizes();
     if (this._onMouseMove) document.removeEventListener('mousemove', this._onMouseMove);
     if (this._onMouseUp) document.removeEventListener('mouseup', this._onMouseUp);
     if (this._onStorageChanged) chrome.storage.onChanged.removeListener(this._onStorageChanged);

@@ -784,11 +784,12 @@ def test_an_unexpected_translation_error_does_not_stop_the_worker(pipeline):
 def test_language_is_checked_while_transcribing_and_shown_in_the_snapshot(pipeline):
     with patch.object(_jobs, "detect_language", return_value=("en", 0.97)) as det:
         snap = _run(pipeline.jobs, pipeline.jobs.create({**PARAMS, "video_id": "wrong-lang"}))
-    assert "sounds like English, but Yume is set to Japanese" in snap["notice"]
+    assert snap["notice"] == "This video sounds like English, but Yume is set to Japanese."
+    assert snap["heard_language"] == "en"
     assert det.call_count <= _job.LANG_CHECKS
     with patch.object(_jobs, "detect_language", return_value=("ja", 0.99)) as det:
         snap = _run(pipeline.jobs, pipeline.jobs.create({**PARAMS, "video_id": "right-lang"}))
-    assert snap["notice"] == "" and det.call_count == 1
+    assert snap["notice"] == snap["heard_language"] == "" and det.call_count == 1
     with patch.object(_jobs, "detect_language") as det:  # auto-detect: nothing to check
         _run(pipeline.jobs, pipeline.jobs.create({**PARAMS, "video_id": "auto", "language": None}))
     det.assert_not_called()
@@ -1107,9 +1108,9 @@ def test_repeated_llm_errors_surface_notice_without_clobbering_language_notice(p
     # A real translated batch clears the translator notice, but never a wrong-language notice
     pipeline.jobs._llm_done(job, "translate", [batch[1]], ["Hello"])
     assert job.notice == ""
-    job.notice = "This video sounds like English, but Yume is set to Japanese."
+    job.heard = "en"
     pipeline.jobs._llm_done(job, "translate", [batch[1]], ["Hello"])
-    assert "sounds like English" in job.notice
+    assert "sounds like English" in job.snapshot(since=job.rev)["notice"]
 
 
 @pytest.mark.parametrize("kind", ["translate", "romanize"])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -82,7 +83,38 @@ def test_the_user_is_told_when_the_video_sounds_like_another_language(heard, not
     job = _job.Job(("v", "ar", "", "m"), {"language": "ar"})
     for lang, prob in heard:
         job.check_language(lang, prob)
-    assert (notice in job.notice) if notice else job.notice == ""
+    snap = job.snapshot()
+    assert (notice in snap["notice"]) if notice else snap["notice"] == ""
+    # What the overlay's "Switch to English" button picks; no notice, no button
+    assert snap["heard_language"] == ("en" if notice else "")
+
+
+def test_a_language_the_popup_does_not_offer_gets_a_hint_without_a_button():
+    job = _job.Job(("v", "ar", "", "m"), {"language": "ar"})
+    job.check_language("th", 0.97)
+    job.check_language("th", 0.97)
+    snap = job.snapshot()
+    assert "Auto-detect" in snap["notice"] and snap["heard_language"] == ""
+
+
+def test_the_languages_switched_to_are_the_ones_the_popup_offers():
+    from _translate import LANG_NAMES
+
+    html = (Path(__file__).parent.parent / "extension" / "popup.html").read_text(encoding="utf-8")
+    offered = re.search(r'id="sourceLanguage".*?</select>', html, re.S).group(0)
+    assert dict(re.findall(r'value="(\w+)">(\w+)<', offered)) == LANG_NAMES
+
+
+def test_the_translator_notice_has_no_button_and_gives_the_language_hint_back():
+    job = _job.Job(("v", "ar", "English", "m"), {"language": "ar"})
+    job.check_language("en", 0.97)
+    job.check_language("en", 0.97)
+    job.notice = "The translator is down"
+    snap = job.snapshot()
+    assert (snap["notice"], snap["heard_language"]) == ("The translator is down", "")
+    job.notice = ""  # it is back
+    snap = job.snapshot()
+    assert "sounds like English" in snap["notice"] and snap["heard_language"] == "en"
 
 
 def test_a_loop_of_a_long_phrase_is_cut():

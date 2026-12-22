@@ -69,6 +69,8 @@
 .subtitle-window[data-look="slip"] .subtitle-romaji { color: #4F5A6B !important; text-shadow: none; }
 .subtitle-window[data-look="slip"] .subtitle-title,
 .subtitle-window[data-look="slip"] .control-btn,
+.subtitle-window[data-look="slip"] .subtitle-notice,
+.subtitle-window[data-look="slip"] .notice-switch,
 .subtitle-window[data-look="slip"] .subtitle-status { color: #4F5A6B; }
 
 .subtitle-window[data-look="night"] { background: #1A1F2E !important; }
@@ -313,11 +315,65 @@
 }
 
 /* About the whole video (it sounds like another language): stays while lines play */
-.subtitle-notice {
+.subtitle-notice,
+.notice-switch {
+  display: inline-block;
   font-size: 12px;
+  line-height: 18px;
   color: rgba(255, 200, 110, 0.95);
-  padding: 2px 0 6px;
+  padding-block: 3px;
+  padding-inline: 6px;
+  margin-block-end: 8px;
+  margin-inline-start: -6px;  /* the text in line with a status */
 }
+
+.notice-switch {
+  padding-block: 2px;
+  padding-inline: 8px;
+  margin-inline-start: 4px;
+  border: 1px solid currentColor;
+  border-radius: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.notice-switch:hover { box-shadow: inset 0 0 0 100px rgba(128, 128, 128, 0.2); }
+
+.notice-switch:focus-visible {
+  outline: 2px solid rgba(160, 180, 255, 0.9);
+  outline-offset: 1px;
+}
+
+/* Over bare video, like the badge below */
+.subtitle-window[data-empty="true"]:not(:hover) .subtitle-notice,
+.subtitle-window[data-empty="true"]:not(:hover) .notice-switch,
+.subtitle-window[data-look="outline"] .subtitle-notice,
+.subtitle-window[data-look="outline"] .notice-switch {
+  background: rgba(8, 8, 12, 0.82);
+  color: rgba(255, 200, 110, 0.95);
+}
+
+/* What a shortcut just did: over the header, so it neither moves nor covers a line */
+.subtitle-message {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 3px 6px;
+  background: #08080C;
+  color: #FFFFFF;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.subtitle-window[data-look="vertical"] .subtitle-message {
+  position: static;
+  writing-mode: vertical-rl;
+  width: fit-content;
+  margin: 0 auto 8px;
+}
+
+.subtitle-message:empty { padding: 0; margin: 0; }
 
 /* ============================================================================
    RESIZE HANDLE

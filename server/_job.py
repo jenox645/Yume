@@ -16,7 +16,7 @@ import _romanize
 import _separate
 import _state
 from _lines import clean_region, first_line, is_unwanted, join_across_cut, last_line
-from _translate import BATCH_SIZE, _unshout, is_junk_reply, src_name
+from _translate import BATCH_SIZE, LANG_NAMES, _unshout, is_junk_reply, src_name
 
 AHEAD_HIGH_S = 80  # subtitles ready ahead of the playhead, then rest (players hold 10-60 s)...
 AHEAD_LOW_S = 40  # ...until this much is left: short bursts, not 30 s of full GPU at a video's start
@@ -90,7 +90,8 @@ class Job:
         self.last_poll = time.time()
         self.left = False  # the viewer moved on: no more GPU work for this job
         self.events = collections.deque(maxlen=60)
-        self.notice = ""  # shown in the overlay: wrong language picked or translator down
+        self.notice = ""  # shown in the overlay: the translator is down
+        self.heard = ""  # the language the video sounds like, when it is not the one picked
         self.lang_checks = 0 if self.language else LANG_CHECKS  # nothing to check on auto-detect
         self.lang_misses = collections.Counter()
         self.context = []  # recent (source, translation) pairs for the LLM
@@ -192,16 +193,21 @@ class Job:
         self.lang_checks += 1
         if heard == self.language:
             self.lang_checks = LANG_CHECKS
-            if self.notice.startswith("This video sounds like"):
-                self.notice = ""
+            self.heard = ""
             return
         self.lang_misses[heard] += 1
-        if self.lang_misses[heard] >= LANG_MISSES and not self.notice:
-            self.notice = (
-                f"This video sounds like {src_name(heard)}, but Yume is set to {src_name(self.language)}. "
-                f"If the subtitles look wrong, change the source language in the Yume popup."
-            )
-            self.event(self.notice, "warn")
+        if self.lang_misses[heard] >= LANG_MISSES and not self.heard:
+            self.heard = heard
+            self.event(self._language_notice(), "warn")
+
+    def _language_notice(self):
+        """Short: the overlay puts a "Switch to Korean" button next to it, for the
+        languages the popup offers (LANG_NAMES)."""
+        if not self.heard:
+            return ""
+        if self.heard not in LANG_NAMES:
+            return f"This video does not sound like {src_name(self.language)}. Try Auto-detect in the Yume popup."
+        return f"This video sounds like {src_name(self.heard)}, but Yume is set to {src_name(self.language)}."
 
     def _hide_boundary_fragments(self, idx):
         """Regions are transcribed apart, so a word spoken across a cut can end
@@ -354,7 +360,8 @@ class Job:
                 "error": self.error,
                 "duration": self.duration,
                 "rev": self.rev,
-                "notice": self.notice,
+                "notice": self.notice or self._language_notice(),
+                "heard_language": self.heard if self.heard in LANG_NAMES and not self.notice else "",
                 "language": self.language,
                 "target": self.target,
                 "progress": self._progress(),

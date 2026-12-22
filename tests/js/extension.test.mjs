@@ -563,10 +563,181 @@ test('a custom stream URL is kept when a setting restarts the job, and dropped a
   assert.equal(jobs.at(-1).stream_url, undefined);
 });
 
+// ── keyboard shortcuts, Ctrl + wheel, toolbar badge ────────────────────────
+
+// The three content scripts together on a page with a video, only the window's DOM missing
+function tabWithWindow(settings) {
+  const video = { readyState: 4, duration: 60, currentTime: 0, addEventListener: noop, removeEventListener: noop,
+    getBoundingClientRect: () => ({ width: 640, height: 360 }) };
+  const { ctx } = load('session.js', { video });
+  const tab = { jobs: [], messages: [], states: [], listeners: {}, store: { settings } };
+  const onStorage = new Set();
+  let onMessage;
+  Object.assign(ctx.chrome.runtime, {
+    onMessage: { addListener: (f) => { onMessage = f; } },
+    sendMessage: (msg, cb) => {
+      if (msg.type === 'SUBTITLE_STATE') tab.states.push([msg.active, msg.error]);
+      const { path, method, body } = msg.request || {};
+      if (path === '/jobs' && method === 'POST') tab.jobs.push(body);
+      cb?.({ ok: true, status: 200, data: { id: 'a', status: path === '/health' ? 'ready' : 'downloading', rev: 0, progress: {}, segments: [] } });
+    },
+  });
+  ctx.chrome.storage = {
+    onChanged: { addListener: (f) => onStorage.add(f), removeListener: (f) => onStorage.delete(f) },
+    local: {
+      get: async () => ({ ...tab.store }), remove: noop,
+      set: async (o) => {
+        const oldValue = tab.store.settings;
+        tab.store = { ...tab.store, ...o };
+        [...onStorage].forEach((f) => f({ settings: { oldValue, newValue: o.settings } }));
+      },
+    },
+  };
+  Object.assign(ctx, {
+    setTimeout: noop, setInterval: noop, clearTimeout: noop,
+    addEventListener: (name, fn) => { (tab.listeners[name] ||= []).push(fn); },
+  });
+  Object.assign(ctx.document, { querySelectorAll: () => [video], contains: () => true, addEventListener: noop, removeEventListener: noop });
+  vm.runInContext(readFileSync(new URL('subtitle-window.js', ROOT), 'utf8'), ctx);
+  Object.assign(ctx.SubtitleWindow.prototype, {
+    create: noop, attachEventListeners: noop, showMessage: (m) => tab.messages.push(m),
+  });
+  vm.runInContext(readFileSync(new URL('content.js', ROOT), 'utf8'), ctx);
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  tab.send = async (...messages) => { for (const m of messages) onMessage(m, {}, noop); await settle(); };
+  return tab;
+}
+
+// What the manifest's commands send to the page
+async function shortcutMessages() {
+  const { ctx } = load('background.js');
+  const sent = [];
+  ctx.chrome.tabs = { query: async () => [{ id: 3 }], sendMessage: async (id, m) => { sent.push(m); } };
+  const { commands } = JSON.parse(readFileSync(new URL('../manifest.json', ROOT), 'utf8'));
+  for (const name of Object.keys(commands)) await ctx.onShortcut(name);
+  return { commands, sent, byName: Object.fromEntries(Object.keys(commands).map((name, i) => [name, sent[i]])) };
+}
+
+test('every keyboard command in the manifest reaches the page, and Chrome accepts their keys', async () => {
+  const { commands, sent } = await shortcutMessages();
+  assert.deepEqual(Object.keys(commands), ['toggle-subtitles', 'subtitles-earlier', 'subtitles-later', 'toggle-translation']);
+  assert.equal(sent.length, 4);
+  assert.equal(new Set(sent.map((m) => JSON.stringify(m))).size, sent.length);
+  const keys = Object.values(commands).map((c) => c.suggested_key.default);
+  assert.ok(keys.length <= 4 && new Set(keys).size === keys.length, 'at most 4 suggested keys, all different');
+  for (const k of keys) assert.match(k, /^Alt\+([A-Z]|Comma|Period)$/);  // Ctrl+Alt is AltGr
+});
+
+test('the timing shortcuts move the stored offset, within the popup\'s range, and say where it is', async () => {
+  const { byName: { 'subtitles-earlier': earlier, 'subtitles-later': later } } = await shortcutMessages();
+  const tab = tabWithWindow({ timingOffset: 0, windowTitle: 'Mine' });
+  await tab.send(later);  // subtitles are off here
+  assert.equal(tab.store.settings.timingOffset, 0);
+  await tab.send({ action: 'TOGGLE_SUBTITLES' });
+  await tab.send(later, later);  // pressed twice quickly: both count
+  assert.equal(tab.store.settings.timingOffset, 6);
+  assert.equal(tab.store.settings.windowTitle, 'Mine');
+  await tab.send(earlier, earlier, earlier);
+  assert.deepEqual(tab.messages, ['Subtitles 0.3 s later', 'Subtitles 0.6 s later', 'Subtitles 0.3 s later', 'Subtitles on time', 'Subtitles 0.3 s earlier']);
+  await tab.send(...Array(12).fill(earlier));
+  assert.equal(tab.store.settings.timingOffset, -30);
+  assert.equal(tab.jobs.length, 1);
+});
+
+test('hiding the translation keeps the job; showing it starts one only if it was made without', async () => {
+  const { byName: { 'toggle-translation': toggle } } = await shortcutMessages();
+  const on = tabWithWindow({ targetLanguage: 'French' });
+  await on.send({ action: 'TOGGLE_SUBTITLES' });
+  await on.send(toggle);
+  assert.equal(on.store.settings.showEnglish, false);
+  await on.send(toggle);
+  assert.equal(on.store.settings.showEnglish, true);
+  assert.deepEqual(on.messages, ['Translation hidden', 'Translation shown']);
+  assert.deepEqual(on.jobs.map((j) => j.target), ['French']);
+
+  const off = tabWithWindow({ targetLanguage: 'French', showEnglish: false });
+  await off.send({ action: 'TOGGLE_SUBTITLES' });
+  await off.send(toggle);
+  assert.deepEqual(off.jobs.map((j) => j.target), ['', 'French']);
+});
+
+test('Ctrl + wheel resizes the three lines together within the popup\'s limits, and saves once', async () => {
+  const { ctx } = load('subtitle-window.js');
+  const timers = new Map();
+  ctx.setTimeout = (fn) => { timers.set(timers.size + 1, fn); return timers.size; };
+  ctx.clearTimeout = (id) => timers.delete(id);
+  const saves = [];
+  Object.assign(ctx.chrome.storage.local, { get: async () => ({ settings: { windowTitle: 'Mine' } }), set: async (o) => { saves.push({ ...o.settings }); } });
+  const els = {};
+  const w = Object.assign(Object.create(ctx.SubtitleWindow.prototype), {
+    settings: {}, element: { style: {}, querySelector: (sel) => (els[sel] ??= { style: {} }) },
+  });
+  const sizes = () => ['original', 'romaji', 'english'].map((n) => els[`.subtitle-${n}`]?.style.fontSize);
+  const wheel = (deltaY, ctrlKey = true) => {
+    let prevented = false;
+    w.resizeText({ deltaY, ctrlKey, preventDefault: () => { prevented = true; } });
+    return prevented;
+  };
+  assert.equal(wheel(-100, false), false);  // the plain wheel is the page's
+  assert.deepEqual(sizes(), [undefined, undefined, undefined]);
+  assert.equal(wheel(-100), true);
+  assert.deepEqual(sizes(), ['20px', '14px', '15px']);
+  for (let i = 0; i < 10; i++) wheel(-4);  // a trackpad pinch: many small moves, one step
+  assert.deepEqual(sizes(), ['21px', '15px', '16px']);
+  for (let i = 0; i < 40; i++) wheel(100);
+  assert.deepEqual(sizes(), ['16px', '10px', '11px']);  // the romaji is as small as it gets
+  for (let i = 0; i < 40; i++) wheel(-100);
+  assert.deepEqual(sizes(), ['33px', '27px', '28px']);
+  assert.equal(timers.size, 1);
+  timers.values().next().value();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(saves, [{ windowTitle: 'Mine', originalFontSize: 33, romajiFontSize: 27, translationFontSize: 28 }]);
+
+  // The limits are the popup's own
+  const html = readFileSync(new URL('../popup.html', ROOT), 'utf8');
+  for (const [, name, size, , min, max] of vm.runInContext('LINE_STYLES', ctx)) {
+    assert.match(html, new RegExp(`id="${name}FontSize"[^>]* min="${min}" max="${max}" value="${size}"`));
+  }
+});
+
+test('the toolbar badge says when subtitles are on in a tab, and when they failed', async () => {
+  const { ctx } = load('background.js');  // a worker just started: it knows nothing of the tab
+  let receive;
+  ctx.chrome.runtime.onMessage = { addListener: (f) => { receive = f; } };
+  const badge = {};
+  ctx.chrome.action = {
+    setBadgeText: async ({ tabId, text }) => { badge[tabId] = { ...badge[tabId], text }; },
+    setBadgeBackgroundColor: async ({ tabId, color }) => { badge[tabId] = { ...badge[tabId], color }; },
+  };
+  vm.runInContext(`{ ${readFileSync(new URL('background.js', ROOT), 'utf8')} }`, ctx);
+  const report = (active, error = '') => receive({ type: 'SUBTITLE_STATE', active, error }, { id: 'self', tab: { id: 7 } }, noop);
+  report(true);
+  const on = badge[7];
+  assert.equal(on.text, 'on');
+  report(false, 'Yume stopped');
+  assert.equal(badge[7].text, '!');
+  assert.notEqual(badge[7].color, on.color);
+  report(false);
+  assert.equal(badge[7].text, '');
+  assert.deepEqual(Object.keys(badge), ['7']);
+});
+
+test('the page reports subtitles on, off, and again when the browser brings it back', async () => {
+  const tab = tabWithWindow({});
+  await tab.send({ action: 'TOGGLE_SUBTITLES' });
+  assert.deepEqual(tab.states, [[true, '']]);
+  tab.listeners.pageshow.forEach((fn) => fn({ persisted: false }));  // an ordinary load
+  assert.equal(tab.states.length, 1);
+  tab.listeners.pageshow.forEach((fn) => fn({ persisted: true }));
+  assert.deepEqual(tab.states[1], [true, '']);
+  await tab.send({ action: 'TOGGLE_SUBTITLES' });
+  assert.deepEqual(tab.states.at(-1), [false, '']);
+});
+
 // ── popup.js ───────────────────────────────────────────────────────────────
 
 // The popup's settings form against fake controls (ids, min/max as in popup.html)
-function loadPopup({ onMessage = listener } = {}) {
+function loadPopup({ onMessage = listener, onStorage = listener } = {}) {
   const controls = {};
   const control = (id, init = {}) => {
     if (controls[id]) return Object.assign(controls[id], init);
@@ -595,6 +766,7 @@ function loadPopup({ onMessage = listener } = {}) {
     chrome: {
       runtime: { sendMessage: noop, onMessage, getManifest: () => ({ version: '0' }) },
       storage: {
+        onChanged: onStorage,
         local: {
           get: async (_k, cb) => { const r = { settings: stored }; cb?.(r); return r; },
           set: async (o) => { if ('settings' in o) stored = o.settings; },
@@ -666,6 +838,30 @@ test('a server notice (wrong language picked) is sent once, and cleared', () => 
   assert.deepEqual(notices(), ['This video sounds like English', '']);
 });
 
+test('the wrong-language notice has a button that picks the language heard; other notices have none', async () => {
+  const { ctx: page, events } = load('session.js');
+  const s = new page.SubtitleSession();
+  s._apply({ status: 'transcribing', segments: [], progress: {}, rev: 1, notice: 'This video sounds like Korean', heard_language: 'ko' });
+  const { message, language } = events.find((e) => e.type === 'display-notice').detail;
+
+  const { ctx } = load('subtitle-window.js');
+  let store = { settings: { sourceLanguage: 'ja', windowTitle: 'Mine' } };
+  Object.assign(ctx.chrome.storage.local, { get: async () => store, set: async (o) => { store = { ...store, ...o }; } });
+  const els = {};
+  const el = (sel) => (els[sel] ??= { style: {}, textContent: '' });
+  const w = Object.assign(Object.create(ctx.SubtitleWindow.prototype), { settings: {}, element: { querySelector: el } });
+  const button = el('.notice-switch');
+  w.showNotice(message, language);
+  assert.deepEqual([button.style.display, button.textContent], ['', 'Switch to Korean']);
+  button.onclick();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual({ ...store.settings }, { sourceLanguage: 'ko', windowTitle: 'Mine' });
+  assert.deepEqual([button.style.display, el('.subtitle-notice').style.display], ['none', 'none']);  // answered
+
+  w.showNotice('The translator is down', '');
+  assert.deepEqual([button.style.display, el('.subtitle-notice').style.display], ['none', '']);
+});
+
 test('the notice stays on screen while lines play (a status is hidden then)', () => {
   const { ctx } = load('subtitle-window.js');
   const els = {};
@@ -676,7 +872,7 @@ test('the notice stays on screen while lines play (a status is hidden then)', ()
   w.updateSubtitle('原文', 'Line', '');
   w.showNotice('This video sounds like English');
   w.updateSubtitle('次', 'Next line', '');
-  assert.equal(el('.subtitle-notice').style.display, 'block');
+  assert.equal(el('.subtitle-notice').style.display, '');
   assert.equal(el('.subtitle-notice').textContent, 'This video sounds like English');
   w.resetProgress();  // the next video
   assert.equal(el('.subtitle-notice').style.display, 'none');
@@ -1151,6 +1347,48 @@ test('popup: the shortcut hint names the browser\'s own shortcuts page', () => {
     ctx.showShortcutHint();
     assert.match(ctx.document.getElementById('shortcutHint').textContent, page);
   }
+});
+
+test('popup: the shortcut hint lists every key that is set', () => {
+  const { ctx } = loadPopup();
+  ctx.chrome.runtime.getURL = (p) => 'chrome-extension://abc/' + p;
+  ctx.chrome.commands = { getAll: (cb) => cb([
+    { name: '_execute_action', shortcut: '', description: '' },
+    { name: 'subtitles-later', shortcut: 'Alt+Period', description: 'Subtitles 0.3 s later' },
+    { name: 'toggle-subtitles', shortcut: 'Alt+Y', description: 'Toggle subtitles on/off' },
+    { name: 'toggle-translation', shortcut: '', description: 'Show or hide the translation' },
+  ]) };
+  ctx.showShortcutHint();
+  assert.deepEqual(ctx.document.getElementById('shortcutHint').textContent.split('\n').slice(1, 3),
+    ['Subtitles 0.3 s later: Alt+Period', 'Toggle subtitles on/off: Alt+Y']);
+});
+
+test('popup: a setting changed on the page shows in an open popup, but not over its own slider', async () => {
+  let changed;
+  const { ctx, controls, stored, setStored } = loadPopup({ onStorage: { addListener: (f) => { changed = f; } } });
+  await ctx.loadSettings();
+  setStored({ ...stored(), timingOffset: 3 });
+  changed({ settings: {} });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controls.timingOffset.value, 3);
+  controls.timingOffset.value = 9;
+  await ctx.saveSettings(false);
+  controls.timingOffset.value = 10;  // still dragging when the news of the save comes back
+  changed({ settings: {} });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controls.timingOffset.value, 10);
+});
+
+test('popup: turning subtitles off is confirmed, not left at "Working..."', async () => {
+  const { makePopup, sendToContent } = wiredTabAndPopup((msg) => (
+    msg.type === 'YUME' ? { ok: true, state: 'starting' } : offline
+  ), { manualTimers: true });
+  const { ctx, controls } = makePopup();
+  await ctx.toggleSubtitles();
+  assert.equal(controls.statusMessage.textContent, 'Starting — progress shows in the subtitle window');
+  await ctx.toggleSubtitles();
+  assert.equal(controls.statusMessage.textContent, 'Subtitles disabled');
+  assert.equal((await sendToContent({ action: 'GET_STATUS' })).active, false);
 });
 
 test('popup: Left/Right/Home/End keys move between tabs and keep ARIA state in sync', () => {

@@ -234,13 +234,13 @@ function showShortcutHint() {
   const el = document.getElementById('shortcutHint');
   if (!el || !chrome.commands?.getAll) return;
   chrome.commands.getAll((cmds) => {
-    const cmd = (cmds || []).find(c => c.name === 'toggle-subtitles');
+    const set = (cmds || []).filter(c => c.shortcut && c.description);
     // Firefox has no chrome://extensions page: its shortcuts live in the add-ons manager
     const where = chrome.runtime.getURL('').startsWith('moz-extension:')
       ? 'about:addons (⚙ → Manage Extension Shortcuts)' : 'chrome://extensions/shortcuts';
-    el.textContent = cmd?.shortcut
-      ? `Keyboard shortcut: ${cmd.shortcut} (works on the video page)`
-      : `Tip: set a toggle shortcut at ${where}`;
+    el.textContent = set.length
+      ? ['On the video page:', ...set.map(c => `${c.description}: ${c.shortcut}`), `Change them at ${where}`].join('\n')
+      : `Tip: set keyboard shortcuts at ${where}`;
   });
 }
 
@@ -461,7 +461,7 @@ let _watchedTabId = null;
 let _remoteStateSeq = 0;
 
 function applyTabSubtitleState(active, error = '') {
-  _remoteStateSeq++;
+  if (!active) _remoteStateSeq++;
   updateToggleButton(Boolean(active));
   if (!active && error) flash(document.getElementById('statusMessage'), error, 'error', 0);
 }
@@ -505,7 +505,7 @@ async function toggleSubtitles() {
       throw new Error(tabError(e), { cause: e });
     }
     if (!response?.success) throw new Error(response?.error || 'Toggle failed');
-    if (_remoteStateSeq === seqBefore) {
+    if (!response.active || _remoteStateSeq === seqBefore) {
       updateToggleButton(response.active);
       flash(statusMsg, response.active ? 'Starting — progress shows in the subtitle window' : 'Subtitles disabled', response.active ? '' : 'success', 3000);
     }
@@ -747,13 +747,23 @@ async function loadSettings() {
   applyTheme();
 }
 
+let _savedAt = 0;
+
 async function saveSettings(notify = true) {
+  _savedAt = Date.now();
   const { settings: existing = {} } = await chrome.storage.local.get(['settings']);
   const settings = { ...existing };
   for (const key of FORM_SETTINGS) settings[key] = readField(key);
   await chrome.storage.local.set({ settings });
   if (notify) showToast('Settings saved', 'success');
 }
+
+// Changed on the video page (a shortcut, Ctrl + wheel, "Switch to Korean") while the popup is
+// open: show it, or the next save here would undo it. Not after a save of its own: a slider
+// still moving would jump back.
+chrome.storage.onChanged.addListener((changes) => {
+  if (changes.settings && Date.now() - _savedAt > 500) loadSettings();
+});
 
 function updateRomajiLabel() {
   const label = ROMA_LABELS[$('sourceLanguage').value];

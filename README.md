@@ -54,7 +54,7 @@ When the wizard offers one-click start, say yes. You will not need the terminal 
 
 In Firefox 121 or newer, open `about:debugging`, choose **This Firefox**, then **Load Temporary Add-on**, and pick `extension/manifest.json`. Firefox forgets temporary add-ons when it closes, so this step repeats after each restart.
 
-**3. Watch.** Open a video, click the Yume icon, pick the video's language, and press **Turn subtitles on** (or Alt+Y). The first start takes about 30 seconds while the models load.
+**3. Watch.** Open a video, click the Yume icon, pick the video's language, and press **Turn subtitles on** (or Alt+Y). The first start takes about 30 seconds while the models load. Alt+, and Alt+. move the subtitles earlier or later, Alt+U hides the translation, and Ctrl + mouse wheel over them changes the text size.
 
 ## One-click start
 
