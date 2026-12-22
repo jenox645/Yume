@@ -39,6 +39,12 @@
       "severity": "high"
     },
     {
+      "id": "online-key",
+      "rule": "The online translation key and subtitle text leave the PC only through server/_online.py: https only, no redirects, and only when the user chose the online backend. The key never appears in logs, errors, exports or API answers, and is never kept when the address changes.",
+      "scope": ["server/_online.py", "server/_translate.py", "server/_settings.py", "server/_api.py", "yume/online.py", "yume/menus/online.py", "config.py"],
+      "severity": "high"
+    },
+    {
       "id": "sanitize-urls",
       "rule": "A video URL is validated before it reaches yt-dlp or ffmpeg (no argument injection; a URL starting with '-' must never become an option).",
       "scope": ["server/_ytdlp.py", "server/_download.py", "server/_stream.py", "server/_api.py"],

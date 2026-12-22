@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from config import CONFIG_DIR, config_export, config_import, load_config
-from yume.constants import GGUF_DIR, LOGS_DIR, MODELS_DIR, SERVER_DIR, TOOLS_DIR, VERSION
+from yume.constants import GGUF_DIR, LOGS_DIR, MODELS_DIR, SERVER_DIR, TOOLS_DIR, VERSION, is_online
 from yume.ui import C, ask_arrow, enable_ansi, error, header, info, pause
 
 
@@ -262,7 +262,9 @@ def _servers_label(cfg: dict) -> str:
     from yume.ports import is_port_free
 
     w_up = not is_port_free(cfg["whisper_port"], cfg.get("whisper_host", "127.0.0.1"))
-    t_up = not is_port_free(cfg["translation_port"], cfg.get("translation_host", "127.0.0.1"))
+    t_up = (
+        w_up if is_online(cfg) else not is_port_free(cfg["translation_port"], cfg.get("translation_host", "127.0.0.1"))
+    )
     if w_up and t_up:
         return f"{C.GREEN}Yume is running{C.RESET}"
     if w_up or t_up:

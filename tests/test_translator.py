@@ -701,7 +701,7 @@ def test_translation_menu_sets_clears_and_redacts_api_key():
         stack.enter_context(patch.object(tl_menu, "ask_input", fake_input))
         stack.enter_context(patch.object(tl_menu, "header", MagicMock()))
         stack.enter_context(patch.object(tl_menu, "pause", MagicMock()))
-        stack.enter_context(patch.object(tl_menu, "check_translation_server", lambda *a: {"up": True}))
+        stack.enter_context(patch.object(tl_menu, "translator_state", lambda *a: {"up": True}))
         for fn_name in ("info", "warn", "error", "success"):
             stack.enter_context(patch.object(tl_menu, fn_name, say))
         stack.enter_context(patch("config.save_config", saved))

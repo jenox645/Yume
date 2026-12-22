@@ -20,8 +20,13 @@ LIVE_KEYS = {
     "translation_api_key": "translation_api_key",
     "translation_prompt": "translation_prompt",
     "romanization_prompt": "romanization_prompt",
+    "online_url": "online_url",
+    "online_model": "online_model",
+    "online_api_key": "online_api_key",
     "vocal_isolation": "vocal_isolation",  # not translation, but re-read live the same way
 }
+
+_TEXT_KEYS = ("translation_api_key", "online_url", "online_model", "online_api_key")
 
 
 def _port_or(value, fallback):
@@ -43,7 +48,7 @@ def load_live_config(cfg):
             value = cfg[key] if cfg[key] is not None else ""
             if key == "translation_port":
                 value = _port_or(value, _state.translation_port)
-            elif key == "translation_api_key" and not isinstance(value, str):
+            elif key in _TEXT_KEYS and not isinstance(value, str):
                 value = ""
             setattr(_state, attr, value)
 
@@ -90,12 +95,15 @@ def translation_settings(reload=True):
     """Live translation config for the Translator (read on every request)."""
     if reload:
         reload_config()
+    online = _state.translation_backend == "online"
     return {
         "host": _state.translation_host,
         "port": _state.translation_port,
+        "url": _state.online_url,
         "backend": _state.translation_backend,
-        "model": _state.translation_model,
-        "api_key": _state.translation_api_key,
+        "model": _state.online_model if online else _state.translation_model,
+        # One key per place: the online one never goes to the local server, nor the other way
+        "api_key": _state.online_api_key if online else _state.translation_api_key,
         "prompt": _state.translation_prompt,
         "roma_prompt": _state.romanization_prompt,
     }

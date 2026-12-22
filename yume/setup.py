@@ -25,6 +25,7 @@ from yume.constants import (
     HEALTH_PATH_OLLAMA,
     BACKEND_INFO,
     DEFAULT_OLLAMA_MODEL,
+    backend_info,
     use_backend,
 )
 from yume.hardware import (
@@ -40,7 +41,7 @@ from yume.hardware import (
     vulkan_whisper_model,
     whisper_compute_type,
 )
-from yume.network import check_server
+from yume.network import check_server, translator_address
 from yume.ui import C, Spinner, _width, ask_arrow, ask_yn, error, header, info, pause, section, success, warn
 from yume.utils import _run, _try_import, find_gguf_models, find_tool
 
@@ -311,8 +312,7 @@ def _check_components(cfg: dict, gpu: dict) -> tuple[list[str], bool]:
     bk = cfg.get("translation_backend", "llamacpp")
     if bk != "llamacpp":
         # Ollama / LM Studio / custom manage their own models
-        address = f"{cfg.get('translation_host', '127.0.0.1')}:{cfg.get('translation_port', '')}"
-        where = f"{BACKEND_INFO.get(bk, {}).get('name', bk)} at {address}"
+        where = f"{backend_info(bk)['name']} at {translator_address(cfg)}"
         _row("Translator", where, "yours to run", C.DIM)
     else:
         missing += _missing_for_llamacpp(cfg, gpu, gf)
@@ -589,6 +589,7 @@ def _fetch_whisper(cfg: dict) -> None:
 def _choose_translation_model(cfg: dict, needs_model: bool, recommended: bool = False, step: int = 5) -> None:
     """Step 5 (or 4 when no tools need installing): the Whisper model, then a GGUF translator."""
     from yume.menus import browse_hf
+    from yume.menus.online import menu_online
 
     _step(step, "Models")
     _fetch_whisper(cfg)
@@ -607,6 +608,7 @@ def _choose_translation_model(cfg: dict, needs_model: bool, recommended: bool = 
         [
             ("Pick from a list", "GGUF models chosen for Yume, from Hugging Face, by size and quantization"),
             ("Use Ollama instead", "If Ollama already runs here"),
+            ("Use an online service", "No model on this PC: your own key, and the subtitle text is sent there"),
             ("Not now", "Add a .gguf file to models/translation/ later"),
         ],
         default=0,
@@ -616,6 +618,8 @@ def _choose_translation_model(cfg: dict, needs_model: bool, recommended: bool = 
         browse_hf(cfg)
     elif ch == 1:
         _use_ollama(cfg)
+    elif ch == 2:
+        menu_online(cfg)
 
 
 def _print_summary(cfg: dict) -> bool:

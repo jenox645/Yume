@@ -1808,6 +1808,20 @@ test('item 9: Models tab humanizes device and backend jargon and points errors t
   assert.match(trText, /llama\.cpp/i);
 });
 
+test('popup: an online translator says where the text goes, and what is wrong when it fails', () => {
+  const { ctx } = loadPopup();
+  const online = { backend: 'online', address: 'api.example.com', models: ['m-1'] };
+  const up = ctx.translationView({ ...online, up: true }, 'ready');
+  assert.equal(up.state, 'connected');
+  assert.equal(up.text, 'api.example.com · m-1 — subtitle text is sent there');
+  const down = ctx.translationView({ ...online, up: false, notice: 'It refused the API key.' }, 'ready');
+  assert.equal(down.state, 'disconnected');
+  assert.match(down.text, /not working/);
+  const svc = { ok: true };
+  assert.equal(ctx.statusHint({ status: 'ready' }, true, svc, false, down.hint), 'It refused the API key.');
+  assert.match(ctx.statusHint({ status: 'ready' }, true, svc, false, undefined), /Translation server/);
+});
+
 test('item 12: Timing shows direction hint and updates aria-valuetext in plain seconds', async () => {
   const html = readFileSync(new URL('../popup.html', ROOT), 'utf8');
   assert.match(html, /(?:&minus;|−)\s*earlier\s*(?:&middot;|·)\s*\+\s*later/);

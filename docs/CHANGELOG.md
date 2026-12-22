@@ -2,6 +2,8 @@
 
 ### Unreleased
 
+- **Online translation, if you want it:** an online service (Gemini, OpenAI, OpenRouter, DeepSeek, Mistral, Claude, or any other with an OpenAI-compatible API) can translate instead of a model on your PC. It is off until you set it up under Settings → Translation settings → Change backend → Online service. You need your own key, the service may charge for it, and the subtitle text and the video's title are sent there. Whisper still runs on your PC, and turning it off brings your local translator back as it was.
+- **Imported settings cannot redirect your keys:** a settings file that names another translation server no longer keeps the key saved for yours.
 - **A talk you already watched opens at once:** with vocal isolation on, a finished talk under 10 minutes was downloaded again at every visit, to find out again that nobody sings in it. Yume now remembers the site's category.
 - **Starting in the middle of a video without a graphics card:** Whisper spent about 20 s on a preview whose lines were then dropped. It now goes straight to the lines you need.
 - **Songs start showing lines sooner when YouTube refuses the preview:** now and then it turns one download down and takes the next. The preview now asks once more, and the log says why it failed.

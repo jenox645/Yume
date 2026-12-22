@@ -327,10 +327,22 @@ def test_a_failed_download_falls_back_to_the_choice():
         patch.object(setup, "detect_gpu", return_value=NO_GPU),
         patch.object(setup, "_fetch_whisper"),
         patch.object(setup, "warn"),
-        patch.object(setup, "ask_arrow", return_value=2) as asked,
+        patch.object(setup, "ask_arrow", return_value=3) as asked,
     ):
         setup._choose_translation_model(cfg, True, recommended=True)
     assert asked.call_args.args[0] == "How to get a model?" and "gguf_model_path" not in cfg
+
+
+def test_setup_offers_an_online_service_but_never_starts_with_it():
+    cfg = {"translation_backend": "llamacpp"}
+    with (
+        patch.object(setup, "_fetch_whisper"),
+        patch.object(setup, "ask_arrow", return_value=2) as asked,
+        patch("yume.menus.online.menu_online") as online,
+    ):
+        setup._choose_translation_model(cfg, True)
+    online.assert_called_once_with(cfg)
+    assert asked.call_args.kwargs["default"] == 0 and "online" in asked.call_args.args[1][2][0]
 
 
 @pytest.mark.parametrize(

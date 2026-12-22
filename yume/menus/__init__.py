@@ -5,6 +5,7 @@ blacklist.py   `blacklist` command and the subtitle filter menu
 whisper_model.py `model` command and the Whisper model menu
 hf_browser.py  HuggingFace browser for GGUF translation models
 tools.py       Tools & Fonts: installers, the translation engine, Python dependencies
+online.py      Translation by an online service
 translation.py Translation backend, address, model, test sentence
 youtube_auth.py Browser cookies or Deno
 one_click.py   One-click start

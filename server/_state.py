@@ -71,6 +71,10 @@ translation_model = ""  # required by Ollama/LM Studio; llama.cpp serves one mod
 translation_api_key = ""  # optional Bearer token for --api-key / remote OpenAI servers
 translation_prompt = ""  # custom template with {src}/{tgt}; "" = built-in
 romanization_prompt = ""  # custom template with {src}/{sys}; "" = built-in
+# An online service instead (translation_backend "online"; _online.py): off unless the user sets it up
+online_url = ""
+online_model = ""
+online_api_key = ""
 
 # Config file the translation settings come from; re-read when it changes so
 # CLI edits (backend, address, model, prompts) apply without a restart.

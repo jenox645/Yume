@@ -32,6 +32,7 @@ Three processes on the user's machine:
                                              ┌───────────────────────▼────────────────────────────┐
                                              │ Translation LLM: llama.cpp (5000) / Ollama (11434)  │
                                              │ / LM Studio / any /v1/chat/completions server       │
+                                             │ or an online service, if set up (_online.py, https) │
                                              └────────────────────────────────────────────────────┘
 
 CLI: pocket_yume.py (entry point) + yume/ package — setup, menus, health, installers;
@@ -120,6 +121,14 @@ endpoint. Missing lines and CJK leaking into a non-CJK target get one
 single-line retry. The model name is sent for every backend except llama.cpp
 (Ollama and LM Studio reject requests without it). A down server backs off
 instead of giving lines up.
+
+**Online services** (`_online.py`, backend `online`, off by default) take the general
+route over https with the user's key. They differ in what they accept, so a request refused
+for an optional parameter (`max_tokens`, `temperature`, thinking off, `minItems`) is sent
+again without it, and what worked is remembered per address and model. A refused key, no
+credit, an unknown model and a rate limit stop the queue with a notice instead of costing
+the lines their retries. `yume/online.py` loads the same file for the CLI. The settings
+(`online_*`) are separate from the local ones, and `local_backend` is the way back.
 
 ## Cache (`config/yume_cache.db`)
 

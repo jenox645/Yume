@@ -22,6 +22,7 @@ import time
 import _align
 import _audio
 import _download
+import _online
 import _regions
 import _separate
 import _state
@@ -39,6 +40,7 @@ PREVIEW_FIRST_S = 15  # vocal separation waits this long for a stream preview in
 MAX_TRANSLATE_TRIES = 3
 READING_LANGS = {"ja", "zh", "ko"}  # romanization sent with each line to translate
 LLM_NOTICE = "Translator is not responding — showing the original text only. Check Models in the Yume popup."
+_TRANSLATOR_NOTICES = {LLM_NOTICE, *_online.NOTICES.values()}
 
 
 class JobManager:
@@ -650,6 +652,8 @@ class JobManager:
         """Seconds to wait when the translator is away, not wrong: None otherwise."""
         if not isinstance(e, TranslationError):
             return None
+        if e.wait:
+            return e.wait
         if "unreachable" in str(e):
             return 30
         return 5 if "HTTP 503" in str(e) else None  # llama.cpp restarting, its model not in yet
@@ -669,8 +673,8 @@ class JobManager:
                     # Give up on this line: show the original only
                     s["translation" if kind == "translate" else "romaji"] = ""
                     job._touch(s)
-            if outage == 30 or job.llm_failures >= 2:
-                job.notice = LLM_NOTICE
+            if (outage or 0) >= 30 or job.llm_failures >= 2:
+                job.notice = getattr(e, "notice", "") or LLM_NOTICE
             job._update_status()
 
     def _cache_replies(self, job, kind, batch, results, model):
@@ -693,7 +697,7 @@ class JobManager:
         with job.lock:
             if any(results):
                 job.llm_failures = 0
-                if job.notice == LLM_NOTICE:
+                if job.notice in _TRANSLATOR_NOTICES:
                     job.notice = ""
             for s, r in zip(batch, results):
                 if kind == "translate":
