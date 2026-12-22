@@ -8,6 +8,26 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "server"))
 
 
+def test_a_cache_from_before_categories_is_kept(tmp_path):
+    import sqlite3
+
+    from _store import Store
+
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute(
+        "CREATE TABLE videos (video_key TEXT PRIMARY KEY, url TEXT, title TEXT, duration REAL, regions TEXT, last_used REAL)"
+    )
+    db.execute("INSERT INTO videos VALUES ('v', 'https://x', 'Old', 60.0, NULL, 9999999999.0)")
+    db.commit()
+    db.close()
+    for _ in range(2):  # and opened again, with the column there
+        store = Store(tmp_path / "old.db")
+        assert store.get_video("v")["title"] == "Old"
+        store.put_category("v", "Music")
+        assert store.get_video("v")["category"] == "Music"
+        store._db.close()
+
+
 def test_store_roundtrip(store):
     store.put_video("v", "https://x", "Title", None, None)
     store.put_video("v", "https://x", "", 60.0, [[0, 30], [30, 60]])

@@ -379,6 +379,51 @@ class TestState:
             other.kill()
             other.wait()
 
+    def test_a_clock_put_right_does_not_make_the_supervisor_look_dead(self, state_dir, monkeypatch):
+        """Linux reads when a process started from the clock. Set forward an hour (a PC that
+        also runs Windows, a board without a battery), Yume seemed to have started after its
+        own files: Stop did nothing, and Start ran a second one."""
+        import os
+
+        ids = {os.getpid(): "boot-1:500"}
+        monkeypatch.setattr(service, "_start_id", ids.get)
+        service._write_state(state="running")
+        assert service._acquire_lock()
+        for file in (service.STATE_FILE, service.LOCK_FILE):
+            os.utime(file, (time.time() - 3600,) * 2)
+        monkeypatch.setattr(service, "_start_time", lambda pid: time.time())
+        assert service.read_state()["state"] == "running"
+        with monkeypatch.context() as second:  # another supervisor, started twice
+            second.setattr(service.os, "getpid", lambda: 1)
+            assert not service._acquire_lock()
+
+    def test_another_start_id_is_another_program(self, state_dir, monkeypatch):
+        import os
+
+        monkeypatch.setattr(service, "_start_id", lambda pid: "boot-1:500")
+        service._write_state(state="running")
+        monkeypatch.setattr(service, "_start_id", lambda pid: "boot-2:500")
+        assert service.read_state() == {"state": "stopped"}
+        service.LOCK_FILE.write_text(f"{os.getppid()} boot-1:500")
+        assert service._acquire_lock()
+        service._release_lock()
+        assert not service.LOCK_FILE.exists()
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
+    def test_the_start_id_tells_processes_apart(self):
+        import os
+
+        other = _sleeper(30)
+        try:
+            time.sleep(0.05)
+            mine, its = service._start_id(os.getpid()), service._start_id(other.pid)
+            assert mine and its and mine == service._start_id(os.getpid()) and mine != its
+            assert mine.split(":")[0] == its.split(":")[0]  # the same boot
+        finally:
+            other.kill()
+            other.wait()
+        assert not service._start_id(2**22 + 1)  # no such process
+
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows access rights")
     def test_a_system_process_is_not_the_supervisor(self, state_dir, monkeypatch):
         import ctypes

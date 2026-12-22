@@ -110,6 +110,20 @@ def test_config_export_import_roundtrip():
         assert "gguf_model_path" not in exported
 
 
+def test_an_exported_config_does_not_give_away_the_api_key(tmp_path, monkeypatch):
+    import config
+
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "yume_config.json")
+    monkeypatch.setattr(config, "_loaded", {})
+    cfg = {**DEFAULT_CONFIG, "translation_api_key": "sk-secret", "whisper_model": "small"}
+    config.save_config(cfg)
+    backup = tmp_path / "backup.json"
+    assert config_export(cfg, backup)
+    assert "sk-secret" not in backup.read_text(encoding="utf-8")
+    assert config_import(backup)["translation_api_key"] == "sk-secret"  # this PC's own key stays
+
+
 def test_config_import_nonexistent():
     result = config_import("/nonexistent/path.json")
     assert result is None

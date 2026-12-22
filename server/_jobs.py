@@ -247,6 +247,8 @@ class JobManager:
             self._save(store.put_video, job.video_key, job.url, job.title, None, None)
             video = store.get_video(job.video_key) or {}
             cached = store.get_transcripts(job.video_key, job.lang_key, job.model)
+            if job.isolate and not cached and _separate.is_talk(video.get("category"), video.get("duration")):
+                cached = self._use_mix(job)  # known from an earlier visit: no download just to find out
             if not self._from_cache(job, video, cached):
                 self._show_cached(job, video, cached)
                 self._download(job, video, cached)
@@ -304,6 +306,10 @@ class JobManager:
 
     def _start_preview(self, job, cached):
         no_preview = any(r[0] <= job.playhead < r[1] for r in cached)  # its lines are showing already
+        # In the middle of a video the plan's regions replace it. On the CPU they would wait
+        # 20 s for Whisper to finish 30 s that are thrown away.
+        if _state.device == "cpu" and job.playhead >= _regions.FIRST_REGION_S:
+            no_preview = True
         if job.stream_url or (no_preview and not job.isolate):
             return
         with job.lock:
@@ -385,7 +391,10 @@ class JobManager:
         self._wait_for_preview(job)
         # The length the page gave can be the last video's: mid-change, a 14-minute talk
         # was separated for 43 s because the page still said 4 minutes
-        if seconds > _separate.MAX_S or _stream.stream_category(job.url) in _separate.SPOKEN_CATEGORIES:
+        category = _stream.stream_category(job.url)
+        if category:
+            self._save(_state.store.put_category, job.video_key, category)
+        if _separate.is_talk(category, seconds):
             with job.lock:
                 job.isolate = False
             return None

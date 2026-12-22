@@ -29,6 +29,12 @@ MODEL_SUFFIX = "+" + MODEL + "3"
 # Not "Entertainment" or "Film & Animation": that is where anime openings are
 SPOKEN_CATEGORIES = {"News & Politics", "Education", "Science & Technology"}
 
+
+def is_talk(category, seconds):
+    """Nothing to separate: too long for a song, or the site files it under speech."""
+    return (seconds or 0) > MAX_S or category in SPOKEN_CATEGORIES
+
+
 _lock = threading.Lock()  # one separation at a time
 _check_lock = threading.Lock()  # not _lock: a new video asks while a song is being separated
 _model = None

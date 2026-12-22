@@ -208,6 +208,22 @@ def test_a_preview_at_the_playhead_never_becomes_region_0(pipeline):
     assert _state.store.get_transcripts("v", "ko", "m") == {}
 
 
+@pytest.mark.parametrize(
+    "device, playhead, previewed", [("cpu", 600.0, False), ("cpu", 0.0, True), ("cuda", 600.0, True)]
+)
+def test_no_preview_in_the_middle_of_a_video_on_the_cpu(pipeline, monkeypatch, device, playhead, previewed):
+    """The plan drops its lines, and Whisper was busy with them for 20 s while the regions waited."""
+    heard = []
+    monkeypatch.setattr(_state, "device", device)
+    monkeypatch.setattr(pipeline.jobs, "_preview", heard.append)
+    job = _job.Job(("v", "ko", "", "m"), {"language": "ko", "url": "https://x", "playhead": playhead})
+    pipeline.jobs._start_preview(job, {})
+    deadline = time.time() + 1
+    while previewed and not heard and time.time() < deadline:
+        time.sleep(0.01)
+    assert bool(heard) is previewed and bool(job.preview_started) is previewed
+
+
 def test_blacklist_edit_hides_lines_incrementally(pipeline):
     job = pipeline.jobs.create(PARAMS)
     snap = _run(pipeline.jobs, job)

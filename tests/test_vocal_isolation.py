@@ -436,6 +436,33 @@ def test_a_talk_opened_again_keeps_its_karaoke(pipeline, monkeypatch):
     assert [s["words"] for s in snap["segments"]] == [words, words]
 
 
+def test_a_finished_talk_opened_again_is_not_downloaded(pipeline, monkeypatch):
+    # Its lines are the mix's. Each visit looked for the vocals' first, found none, and
+    # downloaded the whole talk to learn again that nobody sings in it
+    monkeypatch.setattr(_separate, "wanted", lambda duration: True)
+    monkeypatch.setattr(_stream, "stream_category", lambda url: "News & Politics")
+    monkeypatch.setattr(_stream, "download_audio_segment", lambda *a: None)
+    params = {**PARAMS, "video_id": "short-talk", "duration": 95}
+    first = _run(pipeline.jobs, pipeline.jobs.create(params))
+    assert first["status"] == "done" and pipeline.download.call_count == 1
+    pipeline.jobs.drop_all("test")
+    monkeypatch.setattr(_stream, "stream_category", lambda url: "")  # a new server does not know it yet
+    again = _run(pipeline.jobs, pipeline.jobs.create(params))
+    assert again["status"] == "done" and pipeline.download.call_count == 1
+    assert [s["text"] for s in again["segments"]] == [s["text"] for s in first["segments"]]
+
+
+def test_a_song_heard_from_the_mix_is_still_separated_on_the_next_visit(pipeline, monkeypatch):
+    # Vocal isolation was installed since: the mix's lines must not stand in for the vocals'
+    monkeypatch.setattr(_separate, "wanted", lambda duration: True)
+    _state.store.put_video("song", "https://x", "t", 95.0, [[0.0, 95.0]])
+    _state.store.put_transcript("song", "ja", _state.model_name, 0.0, 95.0, [_raw(1.0, 3.0, "こんにちは")])
+    _state.store.put_category("song", "Music")
+    job = pipeline.jobs.create({**PARAMS, "video_id": "song", "duration": 95})
+    _run(pipeline.jobs, job)
+    assert pipeline.download.called
+
+
 def test_enable_again_hears_the_region_a_blacklisted_line_had_filled(pipeline):
     # The audio of a finished job is freed, so its next visit should hear the region again;
     # the next visit got the same finished job back, blank region included
