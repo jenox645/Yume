@@ -425,3 +425,24 @@ def test_a_recognised_crash_keeps_its_diagnosis(said, monkeypatch):
     result = StartResult(error="Whisper: exited with code 1", diagnosis=["Out of VRAM."])
     ok, _ = whisper(monkeypatch, result=result)
     assert ok is False and has(said, "Diagnosis: Out of VRAM.") and not has(said, "Not recognised")
+
+
+def test_with_no_terminal_nothing_is_downloaded_unasked(said, monkeypatch):
+    """`nohup pocket_yume.py launch &` took the [Y/n] default and installed things."""
+    import yume.installers
+    import yume.llama_server
+    import yume.utils
+
+    installs = []
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=EOFError))
+    monkeypatch.setattr(launch, "detect_gpu", lambda: {"has_nvidia": True, "has_amd": False})
+    monkeypatch.setattr(yume.llama_server, "python_engine_on_gpu", lambda: False)
+    monkeypatch.setattr(yume.llama_server, "install", lambda gpu: installs.append("llama-server"))
+    monkeypatch.setattr(yume.utils, "missing_requirements", lambda: ["pypinyin==0.55.0"])
+    monkeypatch.setattr(yume.installers, "install_python_deps", lambda: installs.append("packages"))
+    monkeypatch.setattr(yume.installers, "install_llamacpp_python", lambda: installs.append("llama-cpp-python"))
+    monkeypatch.setattr(launch, "_try_import", lambda name: False)
+    launch._offer_llama_server()
+    launch._offer_missing_packages()
+    launch._ensure_python_engine({})
+    assert installs == []

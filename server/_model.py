@@ -139,6 +139,12 @@ def _prewarm(args):
 
 
 def load_model(args):
+    """Load the first Whisper model. No switch meanwhile: this one would replace the new one."""
+    with _state.model_switch_lock:
+        _load_first_model(args)
+
+
+def _load_first_model(args):
     """Load the Whisper model; handle errors with actionable messages."""
     set_low_priority()
     try:

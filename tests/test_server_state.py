@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -82,6 +83,37 @@ def test_a_port_written_as_text_works(tmp_path, state):
     args = _args(path)
     _settings.apply_config(args)
     assert (args.port, state.translation_port) == (5002, 5003)
+
+
+def test_saving_a_switched_model_keeps_settings_not_read_yet(tmp_path, state):
+    """Translation settings changed in the CLI, then the Whisper model: the server took
+    the file for its own write and kept the old translator until a restart."""
+    path = tmp_path / "yume_config.json"
+    path.write_text(json.dumps({"translation_port": 5000}), encoding="utf-8")
+    os.utime(path, (1_000_000_000, 1_000_000_000))  # or both writes can share a timestamp
+    _settings.apply_config(_args(path))
+    path.write_text(json.dumps({"translation_port": 11434}), encoding="utf-8")
+    _settings.persist_whisper_model("small")
+    _settings.reload_config()
+    assert state.translation_port == 11434
+
+
+def test_files_saved_with_a_bom_are_read(tmp_path, state):
+    """Notepad and PowerShell can put a byte order mark first: the server used defaults instead."""
+    path = tmp_path / "yume_config.json"
+    path.write_text(json.dumps({"translation_port": 5003}), encoding="utf-8-sig")
+    os.utime(path, (1_000_000_000, 1_000_000_000))
+    _settings.apply_config(_args(path))
+    assert state.translation_port == 5003
+    path.write_text(json.dumps({"translation_port": 11434}), encoding="utf-8-sig")
+    _settings.reload_config()
+    assert state.translation_port == 11434
+    _settings.persist_whisper_model("small")
+    assert json.loads(path.read_text(encoding="utf-8"))["whisper_model"] == "small"
+    blacklist = tmp_path / "blacklist.json"
+    blacklist.write_text('["spam"]', encoding="utf-8-sig")
+    _settings._load_blacklist(str(blacklist))
+    assert state.user_blacklist == ["spam"]
 
 
 def test_lines_reported_at_the_same_moment_all_stay(tmp_path, state):

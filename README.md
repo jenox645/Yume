@@ -32,7 +32,7 @@ Light and dark, and a terminal for everything else.
   <img src="docs/images/popup-dark.png" alt="The Yume popup in its dark theme" width="240">
 </p>
 
-<img src="docs/images/terminal.png" alt="The Yume terminal menu: Start Yume, Auto start, Status, Health check and more" width="100%">
+<img src="docs/images/terminal.png" alt="The Yume terminal menu: Start Yume, One-click start, Status, Health check and more" width="100%">
 
 ## Get started
 
@@ -44,7 +44,7 @@ You need Python 3.10 or newer. A graphics card helps a lot, but a CPU works.
 |---|---|---|
 | Double-click `START_YUME.bat` | `./START_YUME.sh` | Double-click `START_YUME.command` |
 
-When the wizard offers auto start, say yes. You will not need the terminal again.
+When the wizard offers one-click start, say yes. You will not need the terminal again.
 
 **2. Add the extension.** In Chrome, Brave or Edge:
 
@@ -56,11 +56,11 @@ In Firefox 121 or newer, open `about:debugging`, choose **This Firefox**, then *
 
 **3. Watch.** Open a video, click the Yume icon, pick the video's language, and press **Turn subtitles on** (or Alt+Y). The first start takes about 30 seconds while the models load.
 
-## Auto start
+## One-click start
 
-With auto start on, pressing **Turn subtitles on** starts Yume in the background, with no window and no terminal. It stops by itself after 30 minutes without a video, and the popup has **Start Yume** and **Stop Yume** buttons.
+With one-click start on, pressing **Turn subtitles on** starts Yume in the background, with no window and no terminal. It stops by itself after 30 minutes without a video, and the popup has **Start Yume** and **Stop Yume** buttons.
 
-The first start takes about 30 seconds while the models load. Turn it on or off in the terminal menu, under **Auto start**, where you can also change the idle time or set it to never stop. From the command line:
+The first start takes about 30 seconds while the models load. Turn it on or off in the terminal menu, under **One-click start**, where you can also change the idle time or set it to never stop. From the command line:
 
 ```bash
 python pocket_yume.py autostart on

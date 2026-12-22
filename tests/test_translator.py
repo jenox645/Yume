@@ -9,7 +9,7 @@ import json
 import types
 import urllib.error
 import urllib.request
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -334,6 +334,30 @@ def test_a_garbled_first_reply_does_not_leave_the_endpoint_on_plain():
         assert tr.translate_batch(["あ"], "ja", "English") == ["Plain"]
         assert tr.translate_batch(["い"], "ja", "English") == ["Later"]
     assert seen == ["json_schema", "json_object", "plain", "json_schema"]
+
+
+@pytest.mark.parametrize("busy", ["HTTP 429: too many requests", "HTTP 503: server busy"])
+@pytest.mark.parametrize("batches_before", [0, 1])
+def test_a_busy_translator_does_not_lose_its_output_format(busy, batches_before):
+    """One refusal for being busy sent the endpoint down to a weaker format for good."""
+    tr = _translator()
+    seen, refuse = [], []
+
+    def chat(messages, max_tokens, response_format=None, temperature=0.1):
+        seen.append(response_format["type"] if response_format else "plain")
+        if refuse:
+            raise _translate.TranslationError(refuse.pop())
+        return json.dumps({"translations": ["Hello"]})
+
+    with patch.object(tr, "_chat", side_effect=chat):
+        for _ in range(batches_before):
+            tr.translate_batch(["あ"], "ja", "English")
+        refuse.append(busy)
+        with suppress(_translate.TranslationError):
+            tr.translate_batch(["い"], "ja", "English")
+        seen.clear()
+        assert tr.translate_batch(["う"], "ja", "English") == ["Hello"]
+    assert seen == ["json_schema"]
 
 
 def test_plain_mode_does_not_ask_for_json():

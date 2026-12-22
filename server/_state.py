@@ -52,6 +52,7 @@ transcribe_lock = threading.Lock()
 
 # Serialises /model/switch — two concurrent switches would each load a model,
 # briefly tripling VRAM and leaving whichever finishes last as the winner.
+# The first load holds it too, for the same reason.
 model_switch_lock = threading.Lock()
 
 # Separate the vocals before transcribing songs (_separate.py; config

@@ -47,6 +47,7 @@ class JobManager:
         self.jobs = {}
         self.by_key = {}
         self.lock = threading.Lock()
+        self._separating = threading.Lock()  # one song at a time
         self.wake = threading.Condition()
         self._stop = False
         threading.Thread(target=self._transcribe_loop, name="transcribe-worker", daemon=True).start()
@@ -67,6 +68,7 @@ class JobManager:
                     existing.romanize = existing.romanize or bool(params.get("romanize"))
                     existing.last_poll = time.time()
                     existing.left = False
+                    self._retry_given_up(existing)
                 self._notify()
                 return existing
             if existing is not None:
@@ -103,6 +105,20 @@ class JobManager:
             job._update_status()
         self._notify()
 
+    @staticmethod
+    def _retry_given_up(job):
+        """Subtitles turned on again: the translator may be fixed (a wrong model name failed every
+        line), so the lines it was given up on are tried again."""
+        given_up = [s for s in job.segments.values() if s["tries"] >= MAX_TRANSLATE_TRIES]
+        if not given_up:
+            return
+        for s in given_up:
+            s["tries"] = 0
+            s["translation"] = s["translation"] or (None if job.target else "")
+            s["romaji"] = s["romaji"] or job._romaji(s["text"])
+        job.llm_backoff_until = 0.0
+        job._update_status()
+
     def refilter(self):
         """Re-apply hallucination filter + blacklist to every job (blacklist edited)."""
         with self.lock:
@@ -133,6 +149,7 @@ class JobManager:
             return
         if job.mode == "full" and job.audio is None:
             _state.store.drop_transcript(job.video_key, job.lang_key, job.model, *region)
+            job.unheard = True
             return
         for seg in lines:
             seg["orphan"] = True
@@ -150,6 +167,19 @@ class JobManager:
                     job.event(reason, "warn")
             self.jobs.clear()
             self.by_key.clear()
+
+    def delete_video(self, video_key):
+        """Delete a video from the cache, and its jobs: a finished one would be used again,
+        with the lines just deleted. A page showing it keeps its job, which no other page gets:
+        without it, the page would make a new one and bring the video back."""
+        now = time.time()
+        with self.lock:  # until it is gone from the cache too, or a new job could load it from there
+            for job in [j for j in self.jobs.values() if j.video_key == video_key]:
+                if not self._watched(job, now):
+                    self._remove_locked(job.id)
+                elif self.by_key.get(job.key) == job.id:
+                    del self.by_key[job.key]
+            _state.store.delete_video(video_key)
 
     def stats(self):
         with self.lock:
@@ -170,9 +200,9 @@ class JobManager:
 
     @staticmethod
     def _reusable(job):
-        """Not a failed job. Nor a finished one with failed regions: pressing Enable
-        again retries them (a network hiccup, the GPU busy elsewhere), from the cache."""
-        return job.status != "error" and not (job.status == "done" and "failed" in job.region_state)
+        """Not a failed job. Nor a finished one with failed regions, or ones to hear again:
+        pressing Enable again retries them (a network hiccup, the GPU busy elsewhere), from the cache."""
+        return job.status != "error" and not (job.status == "done" and (job.unheard or "failed" in job.region_state))
 
     def _evict_locked(self):
         now = time.time()
@@ -200,13 +230,21 @@ class JobManager:
         with self.lock:
             return sorted(self.jobs.values(), key=lambda j: j.last_poll, reverse=True)
 
+    @staticmethod
+    def _save(put, *args):
+        """Write to the cache. A failure (a full disk) costs the next visit, not these subtitles."""
+        try:
+            put(*args)
+        except Exception as e:
+            print(f"[Yume] Could not write to the cache: {e}")
+
     # ── download / planning ─────────────────────────────────────────────────
 
     def _prepare(self, job):
         """Get the job's regions: from the cache, a full download, or the stream region by region."""
         store = _state.store
         try:
-            store.put_video(job.video_key, job.url, job.title, None, None)
+            self._save(store.put_video, job.video_key, job.url, job.title, None, None)
             video = store.get_video(job.video_key) or {}
             cached = store.get_transcripts(job.video_key, job.lang_key, job.model)
             if not self._from_cache(job, video, cached):
@@ -260,7 +298,7 @@ class JobManager:
         elif path:
             self._use_audio(job, path, video, cached)
         elif job.duration > 0 and not job.stream_url and _stream.get_stream_url(job.url):
-            self._stream_regions(job, err, cached)
+            self._stream_regions(job, err, video, cached)
         else:
             self._fail(job, err or "Audio download failed")
 
@@ -286,10 +324,13 @@ class JobManager:
                 job.category_wanted = False
             self._notify()
 
-    def _stream_regions(self, job, err, cached):
+    def _stream_regions(self, job, err, video, cached):
         """Full download failed but the stream itself is reachable:
         transcribe each region straight from the stream (slower)."""
-        regions = _regions.fixed_regions(job.duration)
+        # A plan from an earlier visit: what is cached lines up with it, and stays
+        regions = video.get("regions") or _regions.fixed_regions(job.duration)
+        if job.isolate:  # the stream is the mix: nothing separates it
+            cached = self._use_mix(job)
         with job.lock:
             job.mode = "stream"
             job.event(f"Full download failed ({err}) — streaming each region instead (slower)", "warn")
@@ -305,9 +346,12 @@ class JobManager:
                 if vocals is not None:
                     job.mix, audio = audio, vocals
                     job.voice_level = _regions.voice_level(vocals)
+                elif job.isolate:  # skipped while it waited its turn
+                    with self.lock:
+                        self._remove_locked(job.id)  # as in _download
+                    return
                 else:  # transcripts of the mix are cached as the mix's
-                    job.model = _state.model_name
-                    cached = _state.store.get_transcripts(job.video_key, job.lang_key, job.model)
+                    cached = self._use_mix(job)
         finally:
             _audio.remove_temp(path)
         with _state.stats_lock:
@@ -319,7 +363,8 @@ class JobManager:
             regions = planned
         else:
             regions = _regions.plan_regions(audio)
-        _state.store.put_video(job.video_key, job.url, job.title, duration, [list(r) for r in regions])
+        plan = [list(r) for r in regions]
+        self._save(_state.store.put_video, job.video_key, job.url, job.title, duration, plan)
         with job.lock:
             job.audio = audio
             job.duration = duration
@@ -327,8 +372,16 @@ class JobManager:
             job.set_regions(regions, cached)
             self._adopt_preview(job)
 
+    @staticmethod
+    def _use_mix(job):
+        """Transcribe the mix after all. Returns the transcripts cached for it."""
+        with job.lock:
+            job.use_mix()
+        return _state.store.get_transcripts(job.video_key, job.lang_key, job.model)
+
     def _isolate(self, job, path, seconds):
-        """The song's vocals (16 kHz mono), or None to transcribe the mix."""
+        """The song's vocals (16 kHz mono), or None to transcribe the mix (job.isolate is
+        off then) or because the job was left or dropped before its turn."""
         self._wait_for_preview(job)
         # The length the page gave can be the last video's: mid-change, a 14-minute talk
         # was separated for 43 s because the page still said 4 minutes
@@ -340,12 +393,15 @@ class JobManager:
             job.status = "separating"
             job.event("Separating the vocals from the music...")
         self._notify()
-        t0 = time.time()
         try:
-            stereo = _separate.read_stereo(path)
-            if stereo is None:
-                raise RuntimeError("the download is not 44.1 kHz stereo")
-            vocals = _separate.isolate(stereo)
+            with self._separating:
+                if job.left or not self._alive(job):
+                    return None
+                t0 = time.time()
+                stereo = _separate.read_stereo(path)
+                if stereo is None:
+                    raise RuntimeError("the download is not 44.1 kHz stereo")
+                vocals = _separate.isolate(stereo)
         except Exception as e:  # a separation problem must never cost the subtitles
             with job.lock:
                 job.isolate = False
@@ -371,10 +427,11 @@ class JobManager:
         start = 0.0 if job.playhead < _regions.FIRST_REGION_S else round(job.playhead, 1)
         try:
             path = _stream.download_audio_segment(job.url, start, _regions.FIRST_REGION_S)
+            alive = self._alive(job)  # before job.lock: create() and drop_all() take the two the other way round
             with job.lock:
                 # The read can outlast the full download: the worker has the region then
                 pending = not job.region_state or (start == 0.0 and job.region_state[0] == "pending")
-                hear = path and self._alive(job) and pending
+                hear = path and alive and pending
                 if hear:
                     job.preview_hearing = time.time()
             if hear:
@@ -391,7 +448,8 @@ class JobManager:
 
     def _preview_heard(self, job, raw, start=0.0):
         with job.lock:
-            if job.status == "error":  # the download failed meanwhile (a live stream)
+            # The download failed meanwhile (a live stream), or another model heard this
+            if job.status == "error" or job.model_switched():
                 return
             # Only the start can become region 0; a preview at the playhead just shows
             job.preview_segments = raw if start == 0.0 else None
@@ -422,7 +480,7 @@ class JobManager:
         elif job.region_state[0] != "done" or first != (0.0, _regions.FIRST_REGION_S):
             return  # the worker is transcribing region 0 itself
         # else: shown before the plan, which kept that region
-        _state.store.put_transcript(job.video_key, job.lang_key, job.model, *first, raw)
+        self._save(_state.store.put_transcript, job.video_key, job.lang_key, job.model, *first, raw)
 
     # ── transcription worker ────────────────────────────────────────────────
 
@@ -479,8 +537,7 @@ class JobManager:
             raw = transcribe_audio(heard, job.language, at, is_first_region=first, temperature=0.4)
         return raw if any(not is_unwanted(s["text"]) for s in raw) else None
 
-    @staticmethod
-    def _time_words(job, idx, heard, at):
+    def _time_words(self, job, idx, heard, at):
         """Karaoke timing of the region's shown lines (_align.py). After add_region, so it
         times the lines as they were cleaned and cut. A failure only costs the karaoke."""
         if not job.language:
@@ -493,7 +550,7 @@ class JobManager:
         except Exception as e:
             print(f"[Yume] Word timing skipped: {e}")
             return
-        if not times:
+        if not times or job.model_switched():
             return
         with job.lock:
             for i, words in times.items():
@@ -501,9 +558,8 @@ class JobManager:
                 if seg is not None and seg["text"] == lines[i]["text"]:
                     seg["words"] = words
                     job._touch(seg)
-        _state.store.put_word_times(
-            job.video_key, job.lang_key, job.model, [(lines[i]["start"], lines[i]["text"], w) for i, w in times.items()]
-        )
+        timed = [(lines[i]["start"], lines[i]["text"], w) for i, w in times.items()]
+        self._save(_state.store.put_word_times, job.video_key, job.lang_key, job.model, timed)
 
     def _transcribe_region(self, job, idx):
         start, end = job.regions[idx]
@@ -518,11 +574,13 @@ class JobManager:
                 audio = _audio.load_audio(path)
             region_audio = audio
             raw, audio = self._hear(job, idx, audio)
+            if job.model_switched():
+                return
             if job.lang_checks < LANG_CHECKS:
                 heard, prob = detect_language(audio)
                 with job.lock:
                     job.check_language(heard, prob)
-            _state.store.put_transcript(job.video_key, job.lang_key, job.model, start, end, raw)
+            self._save(_state.store.put_transcript, job.video_key, job.lang_key, job.model, start, end, raw)
             with job.lock:
                 job.event(f"Region {idx + 1}/{len(job.regions)} [{start:.0f}-{end:.0f}s]: {len(raw)} lines")
                 job.add_region(idx, raw)  # may log "Finished" — keep it after the region line
@@ -557,10 +615,12 @@ class JobManager:
                 self._wait(1.0)
                 continue
             try:
+                model = self.translator.model_id()
                 results = self._llm_call(job, kind, batch)
             except Exception as e:  # anything else would end this thread: every job stuck "translating"
                 self._llm_failed(job, kind, batch, e)
             else:
+                self._cache_replies(job, kind, batch, results, model)
                 self._llm_done(job, kind, batch, results)
             self._notify()
 
@@ -602,8 +662,23 @@ class JobManager:
                 job.notice = LLM_NOTICE
             job._update_status()
 
-    def _llm_done(self, job, kind, batch, results):
+    def _cache_replies(self, job, kind, batch, results, model):
+        """Save what the LLM wrote. Not when its model was changed meanwhile: the settings are
+        read again for every request, so either model may have written a line."""
         store = _state.store
+        try:
+            if kind == "translate" and model != self.translator.model_id():
+                return
+            for s, r in zip(batch, results):
+                if r and kind == "translate":
+                    store.put_translation(job.lang_key, job.target, model, s["text"], r)
+                elif r:
+                    store.put_romanization(job.lang_key, s["text"], r)
+        except Exception as e:  # a full disk: the lines are shown all the same
+            print(f"[Yume] Could not cache the translator's reply: {e}")
+
+    @staticmethod
+    def _llm_done(job, kind, batch, results):
         with job.lock:
             if any(results):
                 job.llm_failures = 0
@@ -613,12 +688,9 @@ class JobManager:
                 if kind == "translate":
                     s["translation"] = r
                     if r:
-                        store.put_translation(job.lang_key, job.target, self.translator.model_id(), s["text"], r)
                         job.context = (job.context + [(s["text"], r)])[-3:]
                 else:
                     s["romaji"] = r
-                    if r:
-                        store.put_romanization(job.lang_key, s["text"], r)
                 job._touch(s)
             if kind == "translate":
                 with _state.stats_lock:

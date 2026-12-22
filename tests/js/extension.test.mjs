@@ -25,6 +25,7 @@ function load(file, { location = 'https://www.youtube.com/watch?v=abc123', video
     setTimeout, clearTimeout, URLSearchParams, URL, AbortController, fetch: async () => { throw new Error('offline'); },
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     document: { hidden: false, title, querySelector: () => video },
+    getComputedStyle: () => ({ position: 'fixed' }),  // the overlay, once its stylesheet is loaded
   });
   ctx.window = ctx;
   ctx.window.location = { href: url.href, hostname: url.hostname, pathname: url.pathname, search: url.search };
@@ -215,6 +216,30 @@ test('polling tells the user when the server stops answering, and keeps polling'
   assert.equal(scheduled, 4);
 });
 
+test('"Lost contact" goes away once the server answers, not only at the next line', async () => {
+  const seg = { id: 1, start: 1, end: 3, text: 'a', translation: 'A', hidden: false };
+  const answers = {
+    'the same server': () => ({ ok: true, status: 200, data: { status: 'done', rev: 1, progress: {}, segments: [] } }),
+    'a restarted one': (msg) => (msg.request.method === 'POST'
+      ? { ok: true, status: 200, data: { id: 'new', status: 'done', rev: 1, progress: {}, segments: [seg] } }
+      : { ok: false, status: 404, data: {} }),
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    const { ctx, events } = load('session.js');
+    ctx.chrome.runtime.sendMessage = (_msg, cb) => cb({ ok: false, status: 0, data: {} });
+    const s = new ctx.SubtitleSession();
+    Object.assign(s, { video: { currentTime: 30, duration: 60 }, active: true, jobId: 'a', _schedulePoll: noop });
+    s._apply({ status: 'done', rev: 1, progress: {}, segments: [seg] });
+    const status = () => events.filter((e) => e.type === 'display-status').pop().detail.message;
+    for (let i = 0; i < 3; i++) await s._poll(s.generation);
+    s._render();  // playback goes on, in a gap between lines: the message stays
+    assert.match(status(), /Lost contact/);
+    ctx.chrome.runtime.sendMessage = (msg, cb) => cb(answer(msg));
+    await s._poll(s.generation);
+    assert.equal(status(), '', name);
+  }
+});
+
 test('a Yume that stopped is reported as such, and polling ends', async () => {
   const { ctx, events } = load('session.js', { video: { currentTime: 0, duration: 60 } });
   ctx.chrome.runtime.sendMessage = (msg, cb) => cb(msg.type === 'YUME'
@@ -242,7 +267,7 @@ test('after a session error, Enable starts a new session', async () => {
       storage: { onChanged: { addListener: noop } },
     },
     setTimeout: noop, setInterval: noop, clearTimeout: noop, URL,
-    SubtitleWindow: class { resetProgress() {} updateStatus() {} showError() {} close() {} },
+    SubtitleWindow: class { resetProgress() {} hideProgress() {} updateStatus() {} showError() {} close() {} },
     SubtitleSession: class {
       constructor() { this.stopped = false; sessions.push(this); }
       start() { return Promise.resolve(true); }
@@ -357,7 +382,7 @@ test('Enable pressed twice while the video loads runs ONE session; Disable durin
     },
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     setInterval: noop, clearTimeout: noop, URL,
-    SubtitleWindow: class { resetProgress() {} updateStatus() {} showError() {} close() {} },
+    SubtitleWindow: class { resetProgress() {} hideProgress() {} updateStatus() {} showError() {} close() {} },
     SubtitleSession: class {
       constructor() { this.stopped = false; sessions.push(this); }
       start() { return new Promise(noop); }  // still waiting for the server
@@ -413,7 +438,7 @@ test('a new video that waits for play after a navigation is followed, not called
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     setInterval: noop, clearTimeout: noop, URL, URLSearchParams,
     SubtitleWindow: class {
-      resetProgress() {} updateSubtitle() {} close() {}
+      resetProgress() {} hideProgress() {} updateSubtitle() {} close() {}
       updateStatus(m) { statuses.push(m); }
       showError(m) { errors.push(m); }
     },
@@ -466,7 +491,7 @@ test('after a navigation to a page without a video, Yume still says so', async (
     },
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     setInterval: noop, clearTimeout: noop, URL, URLSearchParams,
-    SubtitleWindow: class { resetProgress() {} updateSubtitle() {} updateStatus() {} close() {} showError(m) { errors.push(m); } },
+    SubtitleWindow: class { resetProgress() {} hideProgress() {} updateSubtitle() {} updateStatus() {} close() {} showError(m) { errors.push(m); } },
     SubtitleSession: class { start() { return new Promise(noop); } stop() {} },
     document: { title: 'a', querySelectorAll: () => videos, contains: (v) => videos.includes(v), addEventListener: noop },
   });
@@ -476,7 +501,8 @@ test('after a navigation to a page without a video, Yume still says so', async (
   vm.runInContext(readFileSync(new URL('content.js', ROOT), 'utf8'), ctx);
   await new Promise((resolve) => { onMessage[0]({ action: 'TOGGLE_SUBTITLES' }, {}, resolve); });
   videos = [{ readyState: 0, getBoundingClientRect: () => ({ width: 320, height: 180 }) }];  // a preview
-  ctx.window.location = { href: 'https://www.youtube.com/', hostname: 'www.youtube.com', pathname: '/', search: '' };
+  // Not a list page: there Yume rests until the next video (tests/e2e)
+  ctx.window.location = { href: 'https://www.youtube.com/account', hostname: 'www.youtube.com', pathname: '/account', search: '' };
   listeners['yt-navigate-finish'].forEach((fn) => fn());
   ctx.document.title = 'YouTube';
   for (let i = 0; i < 30; i++) { timers.splice(0).forEach((f) => f()); await new Promise((r) => setImmediate(r)); }
@@ -484,26 +510,108 @@ test('after a navigation to a page without a video, Yume still says so', async (
   assert.match(errors[0], /No video found/);
 });
 
+test('a custom stream URL is kept when a setting restarts the job, and dropped at the next video', async () => {
+  const video = { readyState: 4, duration: 60, currentTime: 0, addEventListener: noop, removeEventListener: noop,
+    getBoundingClientRect: () => ({ width: 640, height: 360 }) };
+  const { ctx } = load('session.js', { location: 'https://site.example/one' });
+  const jobs = [];
+  const onMessage = [];
+  const onStorage = new Set();
+  const listeners = {};
+  const timers = [];
+  let store = { settings: { targetLanguage: 'English' }, customStreamUrl: 'https://cdn.example/a.m3u8' };
+  Object.assign(ctx.chrome.runtime, {
+    onMessage: { addListener: (f) => onMessage.push(f) },
+    sendMessage: (msg, cb) => {
+      const { path, method, body } = msg.request || {};
+      if (path === '/jobs' && method === 'POST') jobs.push(body);
+      cb?.({ ok: true, status: 200, data: { id: 'a', status: path === '/health' ? 'ready' : 'downloading', rev: 0, progress: {}, segments: [] } });
+    },
+  });
+  ctx.chrome.storage = {
+    onChanged: { addListener: (f) => onStorage.add(f), removeListener: (f) => onStorage.delete(f) },
+    local: { get: async () => ({ ...store }), remove: (k) => { delete store[k]; } },
+  };
+  Object.assign(ctx, {
+    setTimeout: (fn) => timers.push(fn), setInterval: noop, clearTimeout: noop,
+    SubtitleWindow: class { resetProgress() {} hideProgress() {} updateStatus() {} updateSubtitle() {} showError() {} close() {} },
+    addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+  });
+  Object.assign(ctx.document, { querySelectorAll: () => [video], contains: () => true, addEventListener: noop });
+  vm.runInContext(readFileSync(new URL('content.js', ROOT), 'utf8'), ctx);
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+  const setTarget = async (targetLanguage) => {
+    const oldValue = store.settings;
+    store = { ...store, settings: { targetLanguage } };
+    [...onStorage].forEach((f) => f({ settings: { oldValue, newValue: store.settings } }));
+    await settle();
+  };
+
+  onMessage[0]({ action: 'TOGGLE_SUBTITLES' }, {}, noop);
+  await settle();
+  await setTarget('French');
+  await setTarget('German');  // and again: it is not only the first restart
+  assert.deepEqual(jobs.map((j) => [j.target, j.stream_url]), [
+    ['English', 'https://cdn.example/a.m3u8'], ['French', 'https://cdn.example/a.m3u8'], ['German', 'https://cdn.example/a.m3u8'],
+  ]);
+  // The next video uses its own page, also when a setting changes before its restart
+  ctx.location = { href: 'https://site.example/two', hostname: 'site.example', pathname: '/two', search: '' };
+  listeners.popstate.forEach((fn) => fn());
+  timers.splice(0).forEach((fn) => fn());
+  await setTarget('Spanish');
+  assert.equal(jobs.at(-1).url, 'https://site.example/two');
+  assert.equal(jobs.at(-1).stream_url, undefined);
+});
+
 // ── popup.js ───────────────────────────────────────────────────────────────
 
 // The popup's settings form against fake controls (ids, min/max as in popup.html)
 function loadPopup({ onMessage = listener } = {}) {
   const controls = {};
-  const control = (id, init = {}) => (controls[id] ??= { value: '', checked: false, min: '', max: '', style: {}, ...init });
+  const control = (id, init = {}) => {
+    if (controls[id]) return Object.assign(controls[id], init);
+    const handlers = {};
+    const attrs = {};
+    const classes = new Set();
+    return (controls[id] = {
+      value: '', checked: false, min: '', max: '', textContent: '', className: '', style: {}, dataset: {},
+      attrs,
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      addEventListener(ev, fn) { (handlers[ev] ||= []).push(fn); },
+      dispatch(ev, e = {}) { for (const fn of handlers[ev] || []) fn(e); },
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, on = !classes.has(c)) => (on ? (classes.add(c), true) : (classes.delete(c), false)),
+        contains: (c) => classes.has(c) || String(controls[id].className || '').split(/\s+/).includes(c),
+      },
+      ...init,
+    });
+  };
   let stored = {};
   const ctx = vm.createContext({
     console: { log: noop, warn: noop, error: noop },
     chrome: {
       runtime: { sendMessage: noop, onMessage, getManifest: () => ({ version: '0' }) },
-      storage: { local: { get: async () => ({ settings: stored }), set: async (o) => { stored = o.settings; } } },
+      storage: {
+        local: {
+          get: async (_k, cb) => { const r = { settings: stored }; cb?.(r); return r; },
+          set: async (o) => { if ('settings' in o) stored = o.settings; },
+        },
+      },
     },
-    document: { addEventListener: noop, getElementById: (id) => control(id), querySelectorAll: () => [] },
+    document: {
+      documentElement: { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } },
+      addEventListener: noop, getElementById: (id) => control(id), querySelectorAll: () => [],
+    },
     setInterval: noop, clearInterval: noop, setTimeout, clearTimeout, URL,
   });
   vm.runInContext(readFileSync(new URL('../popup.js', ROOT), 'utf8'), ctx);
   control('glassBlur', { min: '0', max: '40' });
   control('glassRadius', { min: '0', max: '40' });
   control('originalFontSize', { min: '12', max: '36' });
+  control('timingOffset', { min: '-30', max: '30' });
   control('showRomaji', { closest: () => null });
   return { ctx, controls, stored: () => stored, setStored: (s) => { stored = s; } };
 }
@@ -677,6 +785,55 @@ test('popup: Switch Model stays disabled until the switch answers', async () => 
   assert.equal(controls.switchWhisperModel.disabled, false);
 });
 
+test('popup: a model switch shows its seconds outside the live region, and stops when it ends', async () => {
+  for (const [reply, message] of [
+    [{ ok: true, status: 200, data: { status: 'ok', model: 'medium' } }, /Switched to medium/],
+    [{ ok: false, status: 500, data: { error: 'Switch failed: no space' } }, /no space/],
+  ]) {
+    const { ctx, controls } = loadPopup();
+    vm.runInContext('globalThis.__now = 0; Date.now = () => globalThis.__now;', ctx);
+    ctx.setTimeout = noop;  // the message clearing itself
+    const ticks = new Map();
+    ctx.setInterval = (fn, ms) => { assert.equal(ms, 1000); ticks.set(ticks.size + 1, fn); return ticks.size; };
+    ctx.clearInterval = (id) => ticks.delete(id);
+    const sent = [];
+    ctx.chrome.runtime.sendMessage = (msg, cb) => sent.push([msg.request.path, cb]);
+    ctx.document.getElementById('whisperModelSelect').value = 'medium';
+    const pending = ctx.switchWhisperModel();
+    const said = controls.modelSwitchStatus.textContent;
+    ctx.__now = 75000;  // by the clock: a browser may hold a timer back
+    ticks.forEach((fn) => fn());
+    assert.equal(controls.modelSwitchElapsed.textContent, '75 seconds so far');
+    assert.equal(controls.modelSwitchStatus.textContent, said);  // read out once, not every second
+    assert.deepEqual(sent.map(([path]) => path), ['/model/switch']);
+    sent[0][1](reply);
+    await pending;
+    assert.equal(ticks.size, 0);
+    assert.equal(controls.modelSwitchElapsed.textContent, '');
+    assert.match(controls.modelSwitchStatus.textContent, message);
+  }
+  // The seconds are not in a live region, or a screen reader would read each one
+  const html = readFileSync(new URL('../popup.html', ROOT), 'utf8');
+  assert.doesNotMatch(html.match(/<div id="modelSwitchElapsed"[^>]*>/)[0], /role=|aria-live/);
+});
+
+test('popup: the model picked in the list survives the stats refresh', async () => {
+  const { ctx, controls } = loadPopup();
+  ctx.setHtml = noop;
+  let model = 'small';
+  ctx.chrome.runtime.sendMessage = (_msg, cb) => cb({ ok: true, status: 200, data: { model } });
+  const select = ctx.document.getElementById('whisperModelSelect');
+  await ctx.fetchStats();
+  assert.equal(select.value, 'small');  // opens on the model in use
+  select.value = 'large-v3';  // picked, not switched yet
+  await ctx.fetchStats();  // every 5 s while Server Stats is open
+  assert.equal(select.value, 'large-v3');
+  model = 'medium';  // switched elsewhere (the CLI)
+  await ctx.fetchStats();
+  assert.equal(select.value, 'medium');
+  assert.equal(controls.currentWhisperModel.textContent, 'medium');
+});
+
 test('popup: export on a tab without Yume says to reload it', async () => {
   const { ctx, controls } = loadPopup();
   ctx.sendToTab = async () => { throw new Error('Could not establish connection. Receiving end does not exist.'); };
@@ -696,6 +853,103 @@ test('a session stopped while it reads its settings leaves no storage listener b
   release();
   assert.equal(await started, false);
   assert.equal(live.size, 0);  // it was added after stop() removed it, and never removed again
+});
+
+// A session whose requests are answered by hand, one at a time
+function heldSession() {
+  const { ctx, events } = load('session.js');
+  const requests = [];
+  ctx.chrome.runtime.sendMessage = (msg, answer) => {
+    requests.push({ name: msg.type === 'YUME' ? `YUME:${msg.cmd}` : `${msg.request.method || 'GET'} ${msg.request.path}`, body: msg.request?.body, answer });
+  };
+  const s = new ctx.SubtitleSession();
+  s.video = { duration: 60, currentTime: 0, addEventListener: noop, removeEventListener: noop };
+  s.params = { video_id: 'one' };
+  s.active = true;
+  const settle = () => new Promise((r) => setImmediate(r));
+  return { s, requests, events, settle, ctx };
+}
+
+test('a job that answers after the viewer left is left too, and shows nothing', async () => {
+  const { s, requests, events } = heldSession();
+  const created = s._createJob();
+  s.stop();  // the next video: the page's window now belongs to its session
+  events.length = 0;
+  requests[0].answer({ ok: true, status: 200, data: {
+    id: 'late', status: 'transcribing', rev: 1, progress: {}, notice: 'This video sounds like English',
+    segments: [{ id: 1, start: 0, end: 2, text: 'old', hidden: false }],
+  } });
+  await created;
+  assert.deepEqual(events.map((e) => e.type), []);  // "Ready", the notice and the badge were the old video's
+  assert.equal(requests.at(-1).name, 'POST /jobs/late/leave');  // the GPU kept working for a video nobody watched
+  assert.equal(s.jobId, null);
+});
+
+test('a session stopped while it was failing does not end the next video\'s subtitles', async () => {
+  // The server restarted (404) and the job cannot be created again
+  const a = heldSession();
+  a.s.jobId = 'old';
+  const poll = a.s._poll(a.s.generation);
+  a.requests[0].answer({ ok: false, status: 404, data: {} });
+  await a.settle();
+  a.s.stop();
+  a.requests.find((r) => r.name === 'POST /jobs').answer({ ok: false, status: 500, data: { error: 'boom' } });
+  await poll;
+  assert.deepEqual(a.events.filter((e) => e.type === 'display-error').map((e) => e.detail.message), []);
+
+  // Yume stopped answering, and the helper is still being asked about it
+  const b = heldSession();
+  b.s.jobId = 'old';
+  b.s._unreachable = 2;
+  const last = b.s._poll(b.s.generation);
+  b.requests[0].answer({ ok: false, status: 0, data: {} });
+  await b.settle();
+  b.s.stop();
+  b.requests.find((r) => r.name === 'YUME:status').answer({ ok: true, state: 'stopped' });
+  await last;
+  assert.deepEqual(b.events.filter((e) => e.type === 'display-error').map((e) => e.detail.message), []);
+});
+
+test('after Yume is reloaded or updated, an open page says to reload it', async () => {
+  const poll = async (status) => {
+    const { ctx, events } = load('session.js');
+    delete ctx.chrome.runtime.id;  // what the browser leaves of an old content script
+    ctx.chrome.runtime.sendMessage = () => { throw new Error('Extension context invalidated.'); };
+    const s = new ctx.SubtitleSession();
+    s.jobId = 'a';
+    s.status = status;
+    s._schedulePoll = () => assert.fail('nothing will ever answer again');
+    await s._poll(s.generation);
+    return events.filter((e) => e.type === 'display-error').map((e) => e.detail.message);
+  };
+  const [message] = await poll('transcribing');  // the lines stopped coming without a word
+  assert.match(message, /reload this page \(F5\)/);
+  assert.deepEqual(await poll('done'), []);  // every line is here already: they keep playing
+
+  // The next video: not the browser's "Extension context invalidated."
+  const { ctx } = load('session.js');
+  delete ctx.chrome.runtime.id;
+  ctx.chrome.storage.local.get = () => { throw new Error('Extension context invalidated.'); };
+  await assert.rejects(new ctx.SubtitleSession().start({ duration: 60, currentTime: 0 }), /reload this page \(F5\)/);
+});
+
+test('romaji turned on while Yume is still starting is in the job', async () => {
+  const { s, requests, settle, ctx } = heldSession();
+  let onStorage;
+  ctx.chrome.storage.onChanged = { addListener: (f) => { onStorage = f; }, removeListener: noop };
+  ctx.chrome.storage.local.get = async () => ({ settings: { showRomaji: false } });
+  const started = s.start(s.video);
+  await settle();
+  assert.equal(requests[0].name, 'GET /health');  // the model can take minutes to load
+  await s.setRomanize(true);  // what content.js does when the popup's setting changes
+  onStorage({ settings: { newValue: { showRomaji: true } } });
+  requests[0].answer({ ok: true, status: 200, data: { status: 'ready' } });
+  await settle();
+  const job = requests.find((r) => r.name === 'POST /jobs');
+  assert.equal(job.body.romanize, true);
+  job.answer({ ok: true, status: 200, data: { id: 'a', status: 'done', rev: 1, progress: {}, segments: [] } });
+  await started;
+  s.stop();
 });
 
 test('a finished run fading its badge does not hide the next run\'s badge', () => {
@@ -1019,7 +1273,7 @@ function wiredTabAndPopup(backendReply, { manualTimers = false } = {}) {
     setInterval: noop, clearTimeout: noop, URL, URLSearchParams,
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     SubtitleWindow: class {
-      resetProgress() {} updateSubtitle() {} updateStatus() {} showNotice() {} showReady() {} updateChunkProgress() {} setPlaying() {} close() {}
+      resetProgress() {} hideProgress() {} updateSubtitle() {} updateStatus() {} showNotice() {} showReady() {} updateChunkProgress() {} setPlaying() {} close() {}
       showError(m) { windowErrors.push(m); }
     },
     document: { hidden: false, title: 'Song', querySelectorAll: () => [video], querySelector: () => video, contains: () => true, addEventListener: noop },
@@ -1185,4 +1439,299 @@ test('translation-only viewers get Translating..., never an empty box or prematu
   assert.equal(parts['.subtitle-status'].style.display, 'block');
   assert.equal(parts['.subtitle-status'].textContent, 'Translating...');
   assert.equal(win.element.dataset.empty, 'false');
+});
+
+// Parse top-level CSS rules (comments and @keyframes/@media headers stripped enough for selector checks)
+function parseCssRules(file) {
+  const raw = readFileSync(new URL(file, ROOT), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  for (const [, sel, body] of raw.matchAll(/([^{}@][^{}]*?)\{([^{}]*)\}/g)) {
+    const selectors = sel.split(',').map((s) => s.trim()).filter(Boolean);
+    rules.push({ selectors, body: body.trim() });
+  }
+  return rules;
+}
+
+test('item 7: active progress badge stays visible without hover, never covers text, and keeps empty windows transparent', () => {
+  const rules = parseCssRules('../css/content.css');
+  // No :not(:hover) rule may hide .chunk-badge or any ancestor (.subtitle-window, .subtitle-header, .subtitle-controls)
+  const hidesBadgeOnIdle = rules.filter(({ selectors, body }) => (
+    /opacity\s*:\s*0\b|display\s*:\s*none\b/.test(body) &&
+    selectors.some((s) => s.includes(':not(:hover)') &&
+      (/(?:^|\s)\.(subtitle-header|subtitle-controls|chunk-badge)$/.test(s) || /^\.subtitle-window[^\s]*$/.test(s)))
+  ));
+  assert.deepEqual(hidesBadgeOnIdle, []);
+
+  // Meanwhile title and control buttons still hide when idle, and data-empty stays transparent
+  const hidesChromeOnIdle = rules.some(({ selectors, body }) => (
+    /opacity\s*:\s*0\b/.test(body) &&
+    selectors.some((s) => s.includes(':not(:hover)') && s.includes('.subtitle-title')) &&
+    selectors.some((s) => s.includes(':not(:hover)') && s.includes('.control-btn'))
+  ));
+  assert.equal(hidesChromeOnIdle, true);
+  const emptyTransparent = rules.some(({ selectors, body }) => (
+    selectors.some((s) => s.includes('[data-empty="true"]:not(:hover)')) &&
+    /background\s*:\s*transparent\s*!important/.test(body)
+  ));
+  assert.equal(emptyTransparent, true);
+
+  // Active badge while waiting between cues never turns data-empty false
+  const { ctx } = load('subtitle-window.js');
+  const el = () => ({ style: {}, textContent: '', title: '', className: '', classList: { contains: () => false, remove: noop, add: noop } });
+  const parts = {};
+  const win = Object.assign(Object.create(ctx.SubtitleWindow.prototype), {
+    settings: {}, isPlaying: false, element: { dataset: {}, querySelector: (s) => (parts[s] ??= el()) },
+  });
+  win.updateStatus('', 'info');
+  win.updateSubtitle('', '', '');
+  win.updateChunkProgress({ done: 2, total: 8, status: 'transcribing' });
+  assert.equal(parts['.chunk-badge'].textContent, 'Listening 2/8');
+  assert.equal(parts['.chunk-badge'].style.display, '');
+  assert.equal(win.element.dataset.empty, 'true');
+  win.showError('Audio download failed');  // nothing is in progress any more
+  assert.equal(parts['.chunk-badge'].style.display, 'none');
+  assert.equal(win._lastProgress, null);
+});
+
+test('item 9: #yumeState combines server readiness with tab state without claiming more than is known', async () => {
+  let healthResp = { ok: false, status: 0, data: { error: 'Not reachable' } };
+  let trResp = { ok: false, status: 0, data: {} };
+  let svcResp = { ok: false, unavailable: true };
+  let apiCalls = 0;
+  const { ctx, controls } = loadPopup();
+  ctx.chrome.runtime.sendMessage = (msg, cb) => {
+    if (msg.type === 'YUME') { cb(svcResp); return; }
+    apiCalls++;
+    cb(msg.request.path === '/health' ? healthResp : trResp);
+  };
+
+  // Before /health has been checked, subtitles off stays Asleep (never guesses Ready or Offline)
+  ctx.updateToggleButton(false);
+  assert.equal(controls.yumeState.textContent, 'Asleep');
+
+  // Offline
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Offline');
+  assert.equal(apiCalls, 1);  // only /health when Whisper is down
+
+  // Helper starting, /health not answering yet: says Starting..., not Loading speech model...
+  svcResp = { ok: true, state: 'starting', message: 'Starting...' };
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Starting...');
+
+  // Whisper loading model
+  healthResp = { ok: false, status: 503, data: { status: 'loading' } };
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Loading speech model...');
+
+  // Whisper model failed to load
+  healthResp = { ok: false, status: 500, data: { status: 'error', error: 'OOM' } };
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Model failed to load');
+
+  // Whisper ready, but translator is down: does not claim full Ready — subtitles off
+  healthResp = { ok: true, status: 200, data: { status: 'ready', device: 'cuda', model: 'small' } };
+  trResp = { ok: true, status: 200, data: { up: false, backend: 'llamacpp', address: '127.0.0.1:5000' } };
+  await ctx.checkServers();
+  assert.notEqual(controls.yumeState.textContent, 'Ready — subtitles off');
+  assert.match(controls.yumeState.textContent, /translator offline/i);
+
+  // The translator check itself failed: nothing is known about it, so nothing is claimed
+  trResp = { ok: false, status: 0, data: { error: 'timeout' } };
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Ready — subtitles off');
+
+  // Both ready, subtitles off
+  trResp = { ok: true, status: 200, data: { up: true, backend: 'llamacpp', address: '127.0.0.1:5000' } };
+  const beforeReadyCalls = apiCalls;
+  await ctx.checkServers();
+  assert.equal(controls.yumeState.textContent, 'Ready — subtitles off');
+  assert.equal(apiCalls - beforeReadyCalls, 2);  // reuses only /health + /translation/health
+
+  // Busy and listening states
+  ctx.showYumeState('busy');
+  assert.equal(controls.yumeState.textContent, 'Waking up');
+  ctx.updateToggleButton(true);
+  assert.equal(controls.yumeState.textContent, 'Listening to this tab');
+  ctx.updateToggleButton(false);
+  assert.equal(controls.yumeState.textContent, 'Ready — subtitles off');
+});
+
+test('item 9: Models tab humanizes device and backend jargon and points errors to logs/whisper_server.log', () => {
+  const { ctx } = loadPopup();
+  assert.equal(ctx.whisperView({ status: 'ready', device: 'cuda', model: 'large-v3-turbo' }).text, 'GPU (CUDA) | large-v3-turbo');
+  assert.equal(ctx.whisperView({ status: 'ready', device: 'vulkan', model: 'small' }).text, 'GPU (Vulkan) | small');
+  assert.equal(ctx.whisperView({ status: 'ready', device: 'cpu', model: 'base' }).text, 'CPU | base');
+  const errText = ctx.whisperView({ status: 'error' }).text;
+  assert.match(errText, /logs\/whisper_server\.log/);
+  assert.match(errText, /View Logs/);
+  const trText = ctx.translationView({ up: true, backend: 'llamacpp', address: '127.0.0.1:5000' }, 'ready').text;
+  assert.doesNotMatch(trText, /\bllamacpp\b/);
+  assert.match(trText, /llama\.cpp/i);
+});
+
+test('item 12: Timing shows direction hint and updates aria-valuetext in plain seconds', async () => {
+  const html = readFileSync(new URL('../popup.html', ROOT), 'utf8');
+  assert.match(html, /(?:&minus;|−)\s*earlier\s*(?:&middot;|·)\s*\+\s*later/);
+  assert.match(html, /id="timingOffset"[^>]*aria-valuetext="0\.0 seconds, on time"/);
+
+  const { ctx, controls, setStored } = loadPopup();
+  controls.timingOffset.min = '-30';
+  controls.timingOffset.max = '30';
+  ctx.setupEventListeners();
+  await ctx.loadSettings();
+  assert.equal(controls.timingOffset.getAttribute('aria-valuetext'), '0.0 seconds, on time');
+
+  controls.timingOffset.value = '10';
+  controls.timingOffset.dispatch('input');
+  assert.equal(controls.timingOffsetVal.value, '1.0');
+  assert.equal(controls.timingOffset.getAttribute('aria-valuetext'), '+1.0 seconds, later');
+
+  controls.timingOffsetVal.value = '-1.5';
+  controls.timingOffsetVal.dispatch('input');
+  assert.equal(String(controls.timingOffset.value), '-15');
+  assert.equal(controls.timingOffset.getAttribute('aria-valuetext'), '-1.5 seconds, earlier');
+
+  setStored({ timingOffset: 5 });
+  await ctx.loadSettings();
+  assert.equal(controls.timingOffset.getAttribute('aria-valuetext'), '+0.5 seconds, later');
+});
+
+test('item 13: vertical subtitles keep a hover-revealed drag/close bar and hint when source language cannot use vertical', async () => {
+  const rules = parseCssRules('../css/content.css');
+  // Vertical mode must not display:none .subtitle-header or .close-btn, and must allow dragged positioning
+  const hidesVerticalHeader = rules.some(({ selectors, body }) => (
+    /display\s*:\s*none\b/.test(body) &&
+    selectors.some((s) => s.includes('vertical') && /\.(subtitle-header|close-btn)\s*$/.test(s))
+  ));
+  assert.equal(hidesVerticalHeader, false);
+  const locksDraggedVertical = rules.some(({ selectors, body }) => (
+    /right\s*:\s*24px\s*!important/.test(body) &&
+    selectors.some((s) => s.includes('[data-look="vertical"]') && !s.includes(':not([data-dragged'))
+  ));
+  assert.equal(locksDraggedVertical, false);
+
+  // Dragging in vertical mode moves the box without clobbering horizontal windowPosition, and chosenLook stays ja/zh only
+  const { ctx: wCtx } = load('subtitle-window.js');
+  let savedPos = null;
+  wCtx.chrome.storage.local.set = (o) => { if (o.windowPosition) savedPos = o.windowPosition; };
+  wCtx.window.getSelection = () => null;
+  wCtx.window.innerWidth = 1280;
+  wCtx.window.innerHeight = 720;
+  wCtx.document.documentElement = { clientWidth: 1280 };
+  const win = Object.assign(Object.create(wCtx.SubtitleWindow.prototype), {
+    settings: { subtitleStyle: 'plain', sourceLanguage: 'ja' },
+    isDragging: false, dragOffset: { x: 0, y: 0 },
+    element: {
+      dataset: {}, style: { left: '40px', top: '500px', bottom: 'auto', right: 'auto' },
+      offsetLeft: 1100, offsetTop: 72,
+      getBoundingClientRect: () => ({ left: 900, top: 120, width: 90, height: 300 }),
+      querySelector: () => null,
+    },
+  });
+  win.applyCustomStyles();
+  win.settings = { subtitleStyle: 'vertical', sourceLanguage: 'ja' };
+  win.applyCustomStyles();
+  assert.equal(win.element.dataset.look, 'vertical');
+  win.startDrag({ clientX: 1120, clientY: 80, target: { closest: () => null } });
+  win.drag({ clientX: 920, clientY: 128, preventDefault: noop });
+  win.stopDrag();
+  assert.equal(win.element.dataset.dragged, 'true');
+  // Held by its right edge: vertical text grows in width, and ran off the screen
+  assert.equal(win.element.style.left, 'auto');
+  assert.equal(win.element.style.right, '290px');
+  assert.equal(savedPos, null);  // horizontal windowPosition untouched
+
+  win.settings = { subtitleStyle: 'plain', sourceLanguage: 'ja' };
+  win.applyCustomStyles();
+  assert.equal(win.element.dataset.dragged, undefined);
+  assert.equal(win.element.style.left, '40px');
+  assert.equal(wCtx.chosenLook({ subtitleStyle: 'vertical', sourceLanguage: 'auto' }), 'plain');
+
+  // Popup hints when vertical is selected with a non-ja/zh source language
+  const { ctx, controls } = loadPopup();
+  ctx.populateFontDropdowns = noop;
+  ctx.setupEventListeners();
+  await ctx.loadSettings();
+  assert.equal(controls.verticalHint.style.display, 'none');
+
+  controls.subtitleStyle.value = 'vertical';
+  controls.sourceLanguage.value = 'auto';
+  controls.subtitleStyle.dispatch('change');
+  assert.equal(controls.verticalHint.style.display, '');
+  assert.match(controls.verticalHint.textContent, /Japanese or Chinese.*Watch/i);
+
+  controls.sourceLanguage.value = 'ja';
+  controls.sourceLanguage.dispatch('change');
+  assert.equal(controls.verticalHint.style.display, 'none');
+
+  controls.sourceLanguage.value = 'zh';
+  controls.sourceLanguage.dispatch('change');
+  assert.equal(controls.verticalHint.style.display, 'none');
+
+  controls.sourceLanguage.value = 'ko';
+  controls.sourceLanguage.dispatch('change');
+  assert.equal(controls.verticalHint.style.display, '');
+});
+
+test('item 15: warns when all subtitle lines are turned off and clears when one is re-enabled', async () => {
+  const { ctx, controls } = loadPopup();
+  const statusEl = ctx.document.getElementById('statusMessage');
+  ctx.populateFontDropdowns = noop;
+  ctx.setupEventListeners();
+  await ctx.loadSettings();
+  assert.equal(statusEl.textContent, '');
+
+  controls.showOriginal.checked = false;
+  controls.showOriginal.dispatch('change');
+  assert.equal(statusEl.textContent, '');  // Translation is still on
+
+  controls.showEnglish.checked = false;
+  controls.showEnglish.dispatch('change');
+  assert.match(statusEl.textContent, /All subtitle lines are off/);
+
+  controls.showRomaji.checked = true;
+  controls.showRomaji.dispatch('change');
+  assert.equal(statusEl.textContent, '');
+
+  // Switching From to English hides Reading, leaving zero visible lines checked again
+  controls.sourceLanguage.value = 'en';
+  controls.sourceLanguage.dispatch('change');
+  assert.match(statusEl.textContent, /All subtitle lines are off/);
+
+  controls.showOriginal.checked = true;
+  controls.showOriginal.dispatch('change');
+  assert.equal(statusEl.textContent, '');
+});
+
+test('item 15: History SRT export confirms exported language in a toast without extra server calls', async () => {
+  const { ctx, setStored } = loadPopup();
+  const calls = [];
+  const toasts = [];
+  const downloads = [];
+  ctx.chrome.runtime.sendMessage = (msg, cb) => {
+    calls.push(msg.request);
+    cb({ ok: true, status: 200, data: { content: '1\n00:00:01,000 --> 00:00:02,000\nこんにちは\nBonjour\n', count: 1, format: 'srt' } });
+  };
+  ctx.downloadText = (content, name) => downloads.push([name, content]);
+  ctx.showToast = (message, type) => toasts.push([message, type]);
+
+  setStored({ targetLanguage: 'French', showEnglish: true });
+  await ctx.exportHistoryEntry({ video_key: 'yt:1', title: 'Chanson', language: 'ja', model: 'small' });
+  assert.equal(calls.length, 1);  // no extra server call to probe cached languages
+  assert.equal(calls[0].path, '/library/export');
+  assert.equal(calls[0].query.target, 'French');
+  assert.equal(downloads.length, 1);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0][0], /Japanese/);
+  assert.match(toasts[0][0], /French/);
+
+  // Turning off Translation on Watch exports source language only and says why
+  setStored({ targetLanguage: 'French', showEnglish: false });
+  await ctx.exportHistoryEntry({ video_key: 'yt:1', title: 'Chanson', language: 'ja', model: 'small' });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].query.target, '');
+  assert.equal(toasts.length, 2);
+  assert.match(toasts[1][0], /Japanese/);
+  assert.match(toasts[1][0], /Translation is off/i);
 });

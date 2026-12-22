@@ -5,6 +5,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -200,3 +202,66 @@ def test_a_bad_value_is_reported_once_per_process(tmp_path, monkeypatch, capsys)
     _load(tmp_path, monkeypatch, {"whisper_port": "abc"})
     config.load_config()
     assert capsys.readouterr().out.count("whisper_port") == 1
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [b'{"translation_prompt": "my own prompt",}', '{"translation_prompt": "caf\u00e9"}'.encode("cp1252")],
+    ids=["a comma too many", "saved in the Windows code page"],
+)
+def test_a_config_yume_cannot_read_is_kept_when_it_saves(tmp_path, monkeypatch, capsys, broken):
+    """One typo in a hand edit: Yume carried on with the defaults, and its next save
+    (setup, the first menu choice) wrote them over every setting in the file."""
+    import config
+
+    f = tmp_path / "yume_config.json"
+    f.write_bytes(broken)
+    monkeypatch.setattr(config, "CONFIG_FILE", f)
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    config.save_config(config.load_config())
+    assert json.loads(f.read_text(encoding="utf-8"))["whisper_port"] == 5001
+    assert [p.name for p in tmp_path.iterdir() if p.read_bytes() == broken] == ["yume_config.json.broken"]
+    assert "yume_config.json.broken" in capsys.readouterr().out
+
+
+def test_a_config_yume_repairs_is_not_called_unreadable(tmp_path, monkeypatch, capsys):
+    import config
+
+    f = tmp_path / "yume_config.json"
+    f.write_text(r'{"gguf_model_path": "C:\Models\q.gguf"}'.replace("\\\\", "\\"), encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_FILE", f)
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    assert config.load_config()["gguf_model_path"] == r"C:\Models\q.gguf"
+    out = capsys.readouterr().out
+    assert "Auto-recovered" in out and "could not read" not in out and "yume_config.json.broken" in out
+
+
+def test_copies_of_the_config_are_never_committed():
+    """They hold everything the config does, a translation API key included."""
+    ignored = (Path(__file__).parent.parent / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "yume_config.json*" in ignored
+
+
+def test_a_config_saved_with_a_bom_is_read(tmp_path, monkeypatch, capsys):
+    """PowerShell's `-Encoding utf8` and Notepad's "UTF-8 with BOM" start the file with
+    a mark json refuses: every setting was replaced by its default."""
+    import codecs
+
+    import config
+
+    f = tmp_path / "yume_config.json"
+    monkeypatch.setattr(config, "CONFIG_FILE", f)
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+
+    def write(path, text):
+        path.write_bytes(codecs.BOM_UTF8 + text.encode())
+
+    write(f, '{"whisper_model": "small"}')
+    assert config.load_config()["whisper_model"] == "small"
+    write(f, r'{"whisper_model": "D:\models\small"}')  # the backslash repair reads it again
+    assert config.load_config()["whisper_model"] == r"D:\models\small"
+    write(f, '{"whisper_model": "medium"}')  # changed by hand while Yume had the config open
+    config.save_config({**config._loaded, "cookies_browser": "firefox"})
+    assert json.loads(f.read_text(encoding="utf-8"))["whisper_model"] == "medium"
+    write(tmp_path / "backup.json", '{"whisper_model": "tiny"}')
+    assert config_import(tmp_path / "backup.json")["whisper_model"] == "tiny"

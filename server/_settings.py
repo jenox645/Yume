@@ -52,7 +52,7 @@ def _read_config(path):
     """The config file as a dict. A broken one is the same as an empty one: the
     CLI has already said so and carried on with defaults, so the server must too."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             cfg = json.load(f)
     except (OSError, ValueError) as e:
         print(f"[Yume] Config file ignored, using defaults: {e}")
@@ -73,7 +73,7 @@ def reload_config():
         mtime = os.path.getmtime(path)
         if mtime == _state.config_mtime:
             return
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             cfg = json.load(f)
         _state.config_mtime = mtime
     except (OSError, ValueError):
@@ -136,7 +136,7 @@ def _load_blacklist(path):
     """The persisted user blacklist: reported hallucinations must survive restarts."""
     _state.blacklist_file = path
     try:
-        with open(_state.blacklist_file, encoding="utf-8") as f:
+        with open(_state.blacklist_file, encoding="utf-8-sig") as f:
             items = json.load(f)
         if isinstance(items, list):
             _state.user_blacklist = [str(i).strip() for i in items if str(i).strip()]
@@ -178,15 +178,15 @@ def persist_whisper_model(model):
     if not path:
         return
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             cfg = json.load(f)
         cfg["whisper_model"] = model
         cfg["whisper_model_name"] = ""
         tmp = f"{path}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2, ensure_ascii=False)
+        # config_mtime stays: the file may hold CLI changes the server has not read yet
         os.replace(tmp, path)
-        _state.config_mtime = os.path.getmtime(path)  # our own write: nothing to reload
     except (OSError, ValueError) as e:
         print(f"[Yume] Could not save the model choice to the config: {e}")
 

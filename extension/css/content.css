@@ -25,8 +25,15 @@
   animation: sw-fade-in 0.25s ease-out;
 }
 
-/* Reading comes first: the bar shows only while the pointer is on the window */
+/* Reading comes first: title and buttons show only while the pointer is on the
+   window, while an active progress badge stays visible on its own */
 .subtitle-window:not(:hover):not(:focus-within) .subtitle-header {
+  border-bottom-color: transparent;
+}
+
+.subtitle-window:not(:hover):not(:focus-within) .subtitle-header::before,
+.subtitle-window:not(:hover):not(:focus-within) .subtitle-title,
+.subtitle-window:not(:hover):not(:focus-within) .control-btn {
   opacity: 0;
 }
 
@@ -35,6 +42,8 @@
   background: transparent !important;
   box-shadow: none !important;
   border-color: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* Styles picked in the popup. !important: the window's colours are inline */
@@ -68,23 +77,42 @@
 .subtitle-window[data-look="night"] .subtitle-romaji { color: #A7B0C0 !important; }
 
 /* Right edge, top down: for burned-in text at the bottom, as Japanese subtitling does.
-   Its place is fixed, so a window dragged elsewhere comes back on the next style */
+   Starts at the right edge; hovering reveals a compact bar for dragging or closing */
 .subtitle-window[data-look="vertical"] {
-  left: auto !important;
-  right: 24px !important;
-  top: 72px !important;
-  bottom: auto !important;
   width: auto !important;
   min-width: 0;
   height: auto !important;
   max-height: calc(100vh - 144px);
 }
 
+.subtitle-window[data-look="vertical"]:not([data-dragged="true"]) {
+  left: auto !important;
+  right: 24px !important;
+  top: 72px !important;
+  bottom: auto !important;
+}
+
+.subtitle-window[data-look="vertical"] .subtitle-header {
+  padding: 3px 6px;
+  gap: 6px;
+  min-width: 48px;
+}
+
+.subtitle-window[data-look="vertical"] .subtitle-header::before {
+  content: '';
+  width: 14px;
+  height: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.35);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.35);
+  margin-right: auto;
+  transition: opacity 0.15s;
+}
+
 .subtitle-window[data-look="vertical"] .subtitle-content {
   writing-mode: vertical-rl;
-  padding: 14px 12px;
+  padding: 10px 12px 14px;
   min-height: 0;
-  max-height: calc(100vh - 144px);
+  max-height: calc(100vh - 172px);
 }
 
 .subtitle-window[data-look="vertical"] .subtitle-original,
@@ -94,9 +122,16 @@
   margin: 0 0 0 8px;
 }
 
-.subtitle-window[data-look="vertical"] .subtitle-header,
+.subtitle-window[data-look="vertical"] .subtitle-title,
+.subtitle-window[data-look="vertical"] .minimize-btn,
 .subtitle-window[data-look="vertical"] .resize-handle {
   display: none;
+}
+
+.subtitle-window[data-look="vertical"] .close-btn {
+  width: 20px;
+  height: 20px;
+  font-size: 14px;
 }
 
 /* Only with motion allowed: without its sweep, transparent text would never show */
@@ -162,13 +197,14 @@
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   cursor: move;
   user-select: none;
-  transition: opacity 0.15s;
+  transition: border-color 0.15s;
 }
 
 .subtitle-title {
   font-size: 12px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.7);
+  transition: opacity 0.15s;
 }
 
 .subtitle-controls {
@@ -190,7 +226,7 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.15s, color 0.15s, opacity 0.15s;
 }
 
 .control-btn:hover {
@@ -343,6 +379,33 @@
   color: rgba(120, 220, 150, 0.9);
   border: 1px solid rgba(80, 200, 120, 0.15);
   font-size: 11px;
+}
+
+.subtitle-window[data-look="slip"] .chunk-badge.active {
+  background: rgba(30, 63, 138, 0.12);
+  color: #1E3F8A;
+  border-color: rgba(30, 63, 138, 0.25);
+}
+
+.subtitle-window[data-look="slip"] .chunk-badge.complete {
+  background: rgba(31, 107, 58, 0.12);
+  color: #1F6B3A;
+  border-color: rgba(31, 107, 58, 0.25);
+}
+
+/* Over bare video (empty gap or outline look), give the badge its own dark backing */
+.subtitle-window[data-empty="true"]:not(:hover) .chunk-badge.active,
+.subtitle-window[data-look="outline"] .chunk-badge.active {
+  background: rgba(8, 8, 12, 0.82);
+  color: rgba(185, 200, 255, 0.95);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.subtitle-window[data-empty="true"]:not(:hover) .chunk-badge.complete,
+.subtitle-window[data-look="outline"] .chunk-badge.complete {
+  background: rgba(8, 8, 12, 0.82);
+  color: rgba(130, 230, 160, 0.95);
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 .chunk-badge.fade-out {

@@ -6,12 +6,13 @@ import base64
 import hashlib
 import io
 import json
+import os
 import struct
 import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -37,6 +38,13 @@ def state_dir(tmp_path, monkeypatch):
 
 def _sleeper(seconds=30):
     return subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"])
+
+
+def _left_by_a_supervisor(file: Path, text: str) -> None:
+    """`file` as a supervisor wrote it an hour ago, before the PC was shut down."""
+    file.write_text(text)
+    hour_ago = time.time() - 3600
+    os.utime(file, (hour_ago, hour_ago))
 
 
 # ── protocol ─────────────────────────────────────────────────────────────────
@@ -350,6 +358,48 @@ class TestState:
 
         service.STATE_FILE.write_text(json.dumps({"pid": os.getpid(), "state": "running"}))
         assert service.read_state()["state"] == "running"
+
+    @pytest.mark.parametrize(
+        ("left", "read"),
+        [
+            ({"state": "running"}, {"state": "stopped"}),
+            ({"state": "error", "message": "boom"}, {"state": "stopped", "last_error": "boom"}),
+        ],
+    )
+    def test_a_pid_reused_after_a_reboot_is_not_the_supervisor(self, state_dir, left, read):
+        """Shutting the PC down with Yume running leaves service.json behind. Once
+        another program had its PID, one-click start said "running" for good."""
+        other = _sleeper(30)
+        try:
+            _left_by_a_supervisor(service.STATE_FILE, json.dumps({"pid": other.pid, **left}))
+            assert service.read_state() == read
+            _left_by_a_supervisor(service.LOCK_FILE, str(other.pid))
+            assert service._acquire_lock()
+        finally:
+            other.kill()
+            other.wait()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows access rights")
+    def test_a_system_process_is_not_the_supervisor(self, state_dir, monkeypatch):
+        import ctypes
+
+        k32 = MagicMock()
+        k32.OpenProcess.return_value = 0
+        monkeypatch.setattr(service, "_kernel32", lambda: k32)
+        monkeypatch.setattr(ctypes, "get_last_error", lambda: 5)  # access denied
+        service.STATE_FILE.write_text(json.dumps({"pid": 1234, "state": "running"}))
+        assert service.pid_alive(1234)
+        assert service.read_state() == {"state": "stopped"}
+
+    @pytest.mark.parametrize(
+        ("etime", "seconds"), [("00:07", 7), ("02:05", 125), ("03:00:01", 10801), ("2-01:00:00", 176400), ("", None)]
+    )
+    def test_start_time_on_posix(self, monkeypatch, etime, seconds):
+        monkeypatch.setattr(service, "IS_WIN", False)
+        done = subprocess.CompletedProcess([], 0, stdout=f"   {etime}\n", stderr="")
+        monkeypatch.setattr("yume.utils._run", lambda cmd: done)
+        started = service._start_time(1234)
+        assert started is None if seconds is None else abs(time.time() - seconds - started) < 5
 
     def test_corrupt_state_file(self, state_dir):
         service.STATE_FILE.write_text("{nope")

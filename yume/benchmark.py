@@ -293,7 +293,7 @@ def _confirm_start(models: list[str]) -> bool:
     needs_download = [m for m in models if not _is_whisper_model_cached(m)]
     if needs_download:
         warn(f"These models will be downloaded first: {', '.join(needs_download)}")
-        return ask_yn("Download and benchmark?", True)
+        return ask_yn("Download and benchmark?", True, unattended=False)
     info("All selected models are already downloaded (cached)")
     return ask_yn("Start benchmark?", True)
 

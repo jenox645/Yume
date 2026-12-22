@@ -140,6 +140,10 @@ class SubtitleWindow {
   // window is always inside the viewport.
   _clampToViewport() {
     if (!this.element) return;
+    // Before its stylesheet is loaded the window lies at the end of the page: on a
+    // page taller than the screen it was "brought back" from there to the bottom left
+    // corner, whatever its saved position. The stylesheet's load event calls again.
+    if (window.getComputedStyle(this.element).position !== 'fixed') return;
     const rect = this.element.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return; // not laid out yet
     const margin = 60; // px of the window that must stay visible
@@ -157,6 +161,12 @@ class SubtitleWindow {
       this.element.style.bottom = 'auto';
       this.element.style.right = 'auto';
     }
+    // Vertical text starts at the right and grows in width: held by its left edge,
+    // a longer line ran off the screen
+    if (this._look === 'vertical' && this.element.dataset.dragged) {
+      this.element.style.right = `${document.documentElement.clientWidth - left - rect.width}px`;
+      this.element.style.left = 'auto';
+    }
   }
 
   create() {
@@ -168,6 +178,8 @@ class SubtitleWindow {
     const css = document.createElement('link');
     css.rel = 'stylesheet';
     css.href = chrome.runtime.getURL('css/content.css');
+    // Also after each move in or out of fullscreen, which loads it again
+    css.addEventListener('load', () => this._clampToViewport());
     root.appendChild(css);
 
     this.element = document.createElement('div');
@@ -231,7 +243,20 @@ class SubtitleWindow {
     // are read, so a custom title used to show only after the next change
     const titleEl = this.element.querySelector('.subtitle-title');
     if (titleEl) titleEl.textContent = s.windowTitle || 'Yume';
-    if (this.element.dataset) this.element.dataset.look = chosenLook(s);
+    const look = chosenLook(s);
+    if (look !== this._look) {
+      if (this._look === 'vertical' && this._horizPos) {
+        Object.assign(this.element.style, this._horizPos);
+        this._horizPos = null;
+      } else if (look === 'vertical') {
+        const st = this.element.style;
+        this._horizPos = { left: st.left, top: st.top, right: st.right, bottom: st.bottom };
+        if (this.element.classList?.contains?.('minimized')) this.toggleMinimize();
+      }
+      if (this.element.dataset) delete this.element.dataset.dragged;
+      this._look = look;
+    }
+    if (this.element.dataset) this.element.dataset.look = look;
     // Per line: size, colour and font from the settings named after it
     for (const [selector, name, size, color] of LINE_STYLES) {
       const el = this.element.querySelector(selector);
@@ -352,6 +377,13 @@ class SubtitleWindow {
         badge.style.display = '';
       }
     }
+  }
+
+  // Nothing is in progress: the video was left, or its job failed
+  hideProgress() {
+    this._lastProgress = null;
+    const badge = this.element?.querySelector('.chunk-badge');
+    if (badge) badge.style.display = 'none';
   }
 
   // ========================================================================
@@ -491,7 +523,7 @@ class SubtitleWindow {
     });
   }
 
-  showError(message) { this.isPlaying = false; this.updateStatus(message, 'error'); }
+  showError(message) { this.isPlaying = false; this.hideProgress(); this.updateStatus(message, 'error'); }
 
   // A hint about the whole video (it sounds like another language than the one
   // picked), shown above the lines while they play; '' hides it
@@ -539,6 +571,7 @@ class SubtitleWindow {
   }
   drag(e) {
     if (!this.isDragging) return; e.preventDefault();
+    if (this.element.dataset && this._look === 'vertical') this.element.dataset.dragged = 'true';
     this.element.style.left = `${e.clientX - this.dragOffset.x}px`;
     this.element.style.top  = `${e.clientY - this.dragOffset.y}px`;
     this.element.style.bottom = 'auto'; this.element.style.right = 'auto';
@@ -561,6 +594,7 @@ class SubtitleWindow {
   stopResize() { if (this.isResizing) { this.isResizing = false; this.savePosition(); } }
 
   savePosition() {
+    if (this._look === 'vertical') return;
     chrome.storage.local.set({ windowPosition: {
       left: this.element.style.left, top: this.element.style.top,
       width: this.element.style.width, height: this.element.style.height

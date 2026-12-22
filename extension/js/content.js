@@ -69,6 +69,15 @@
     return document.querySelectorAll('video').length > 0;
   }
 
+  // YouTube's home page, feeds, search, playlists and channels: the video in the
+  // corner (miniplayer) or under the mouse is not the page's, and a job is made
+  // from the page's address
+  function youtubeListPage() {
+    const { hostname, pathname } = window.location;
+    return /(^|\.)youtube\.com$/.test(hostname)
+      && /^\/($|feed\/|results$|playlist$|@[^/]+(\/(?!live$).*)?$)/.test(pathname);
+  }
+
   // ── start / stop ─────────────────────────────────────────────────────────
 
   // Resolves once the video is found and the session is starting (the popup
@@ -81,7 +90,7 @@
   let startSeq = 0;
   let stale = () => false;  // true once the running start() was stopped or superseded
 
-  async function start({ patient = false } = {}) {
+  async function start({ patient = false, streamUrl = '' } = {}) {
     const seq = ++startSeq;
     stale = () => seq !== startSeq;
     state.active = true;  // a toggle during the wait below means "stop"
@@ -91,7 +100,12 @@
       if (state.window) state.window.updateStatus(PRESS_PLAY_STATUS, 'loading');
       video = await waitForVideo(Infinity);
     }
+    onUrlChange();  // the video found may be another page's by now
     if (seq !== startSeq) return { done: Promise.resolve() };  // stopped or superseded meanwhile
+    if (youtubeListPage()) {
+      state.active = false;
+      throw new Error('No video found on this page — open a video, then turn subtitles on.');
+    }
     if (!video) {
       state.active = false;
       throw new Error('No video found on this page — start playing a video, then try again.');
@@ -102,6 +116,7 @@
     state.window.updateStatus('Starting...', 'loading');
     if (state.session) state.session.stop();
     const session = new SubtitleSession();
+    session.streamUrl = streamUrl;
     state.session = session;
     state.starting = true;
     const done = session.start(video).catch((e) => {
@@ -132,16 +147,18 @@
     if (hadState) reportState();
   }
 
-  async function restart(reason) {
+  async function restart(reason, streamUrl = '') {
     if (!state.active) return;
     if (state.session) state.session.stop();
+    const rest = youtubeListPage();  // still on, with nothing to show: the next video starts them again
     if (state.window) {
       state.window.isPlaying = false;
       state.window.hadLine = false;
-      state.window.updateStatus(reason, 'loading');
+      state.window.updateStatus(rest ? '' : reason, 'loading');
     }
     state.video = null;
-    try { await start({ patient: true }); } catch (e) {
+    if (rest) return;
+    try { await start({ patient: true, streamUrl }); } catch (e) {
       state.active = false;
       state.error = e.message;
       if (state.window) state.window.showError(e.message);
@@ -164,16 +181,21 @@
     // Same YouTube video, other params (&t=, playlists): nothing to do
     const v = (u) => { try { return new URL(u).searchParams.get('v'); } catch (_e) { return null; } };
     if (v(prevUrl) && v(prevUrl) === v(url)) return;
+    startSeq++;  // a start() still waiting for the last page's video must not take this page's
     // Stop now: the old session would otherwise keep drawing the previous
     // video's lines over the new one until the restart below.
-    if (state.session) state.session.stop();
+    if (state.session) {
+      state.session.stop();
+      state.session.streamUrl = '';  // it was this video's: a setting changed before the restart must not pass it on
+    }
     if (state.window) {
       state.window.updateSubtitle('', '', '');
+      state.window.hideProgress();
       // A window that has shown lines ignores statuses: without this it stayed
       // blank until the restart below (1.5-4 s later)
       state.window.isPlaying = false;
       state.window.hadLine = false;
-      state.window.updateStatus('Loading subtitles for the new video...', 'loading');
+      state.window.updateStatus(youtubeListPage() ? '' : 'Loading subtitles for the new video...', 'loading');
     }
     // Give the page a moment to swap the video source before reading its
     // duration, and its title: the job takes the title (translation context,
@@ -231,7 +253,7 @@
     const o = changes.settings.oldValue || {};
     const n = changes.settings.newValue || {};
     if (JOB_SETTINGS.some((key) => o[key] !== n[key])) {
-      restart('Reloading with new settings...');
+      restart('Reloading with new settings...', state.session?.streamUrl);  // the same video, from the same stream
     } else if (o.showRomaji !== n.showRomaji && state.session) {
       state.session.setRomanize(n.showRomaji === true);
     }

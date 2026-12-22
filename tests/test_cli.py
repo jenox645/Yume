@@ -51,6 +51,24 @@ def test_unknown_command_fails(capsys):
     assert "Unknown: nonsense" in capsys.readouterr().out
 
 
+def test_leaving_setup_again_halfway_keeps_yume_set_up(tmp_path, monkeypatch):
+    """Ctrl+C or "Abort setup" in "Setup again" left Yume marked as never set up:
+    one-click start then refused to start it."""
+    import json
+
+    import config
+
+    f = tmp_path / "yume_config.json"
+    f.write_text(json.dumps({"first_run_complete": True, "whisper_model": "small"}), encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_FILE", f)
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    wizard = MagicMock(side_effect=KeyboardInterrupt)
+    with patch("yume.setup.setup_wizard", wizard), pytest.raises(KeyboardInterrupt):
+        cli.run_command("setup", [])
+    assert wizard.call_args.kwargs == {"rerun": True}
+    assert config.load_config()["first_run_complete"] is True
+
+
 def test_import_without_a_path_shows_its_usage():
     with patch.object(cli, "config_import") as imp, patch.object(cli, "error") as err:
         with pytest.raises(SystemExit) as e:
@@ -89,3 +107,21 @@ def test_a_handler_returning_a_config_replaces_it():
     second = MagicMock()
     _menu([6, 0, len(cli.MAIN_MENU)], {6: first, 0: second})
     assert second.call_args[0][0]["new"] is True
+
+
+def test_cli_uses_one_click_start_while_keeping_autostart_command(capsys):
+    # CLI command stays `autostart`
+    assert "autostart" in cli.COMMANDS
+    cli.print_help()
+    help_out = capsys.readouterr().out
+    assert "autostart" in help_out and "One-click start" in help_out
+
+    # Main menu and status line use "One-click start", never "Auto start"
+    labels = [label for label, _desc, _fn in cli.MAIN_MENU]
+    assert "One-click start" in labels
+    assert not any("auto start" in label.lower() for label in labels)
+
+    with patch("yume.native_host.registered_browsers", return_value=[]):
+        _menu([len(cli.MAIN_MENU)], {})
+    out = capsys.readouterr().out.lower()
+    assert "one-click start off" in out and "auto start" not in out

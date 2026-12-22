@@ -268,7 +268,7 @@ test('the popup shows both servers up', async () => {
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html`);
   await popup.waitForFunction(() => document.getElementById('whisperStatus').className.includes('connected'));
-  assert.equal(await popup.textContent('#whisperInfo'), 'cpu | fake-whisper');
+  assert.equal(await popup.textContent('#whisperInfo'), 'CPU | fake-whisper');
   await popup.waitForFunction(() => document.getElementById('translationStatus').className.includes('connected'));
   assert.equal(await popup.isVisible('#serverHint'), false);
   await popup.close();
@@ -530,6 +530,34 @@ test('the window can be dragged, resized, minimized and closed, and reopens wher
   await until('line 8 in the reopened window', async () => (await overlay()).english === 'Line 8');
 });
 
+test('on a page taller than the window, the subtitles still reopen where they were', async () => {
+  const box = async () => {
+    await sleep(500);  // the fade-in, and the stylesheet
+    const { x, y } = (await overlayParts(true))['subtitle-window'].box;
+    return [x, y];
+  };
+  const at = await box();
+  await page.evaluate(() => {
+    const tall = document.createElement('div');  // comments, related videos
+    tall.id = 'tall';
+    tall.style.height = '4000px';
+    tall.onclick = () => document.body.requestFullscreen();
+    document.body.appendChild(tall);
+  });
+  await toTab({ action: 'TOGGLE_SUBTITLES' });
+  await toTab({ action: 'TOGGLE_SUBTITLES' });
+  await until('the window again', async () => (await overlayParts(true))['subtitle-window']?.box);
+  assert.deepEqual(await box(), at);
+  await page.click('#tall', { position: { x: 700, y: 100 } });
+  await until('fullscreen', () => page.evaluate(() => !!document.fullscreenElement));
+  await page.evaluate(() => document.exitFullscreen());
+  await until('the page again', () => page.evaluate(() => !document.fullscreenElement));
+  assert.deepEqual(await box(), at);
+  await page.evaluate(() => document.getElementById('tall').remove());
+  await seek(33.5);  // line 8
+  await until('line 8 again', async () => (await overlay()).english === 'Line 8');
+});
+
 test('the keyboard shortcut toggles the subtitles on the active tab', async () => {
   await page.bringToFront();
   await worker.evaluate(() => globalThis.onShortcut('toggle-subtitles'));  // what Alt+Y runs
@@ -593,6 +621,63 @@ test('Disable stops the session', async () => {
   const r = await toTab({ action: 'TOGGLE_SUBTITLES' });
   assert.equal(r.active, false);
   assert.equal((await toTab({ action: 'GET_STATUS' })).active, false);
+});
+
+test('YouTube: the home page starts no job with a video in its corner, and the next video is followed', async () => {
+  // Nothing reaches YouTube: its address, with a plain page and one video on it
+  const wav = silentWav(60);
+  await context.route('https://www.youtube.com/**', (route) => route.fulfill(route.request().url().endsWith('/media.wav')
+    ? { contentType: 'audio/wav', body: wav }
+    : { contentType: 'text/html', body: '<title>Song - YouTube</title><video src="/media.wav" muted style="width:400px;height:225px"></video>' }));
+  const yt = await context.newPage();
+  // The active tab: the extension may not read this site's address, so toTab() cannot find it
+  const send = (action) => worker.evaluate(async (action) => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return chrome.tabs.sendMessage(tab.id, { action });
+  }, action);
+  const urls = () => jobsCreated().map((j) => j.url).filter((u) => u.includes('youtube.com'));
+  try {
+    await yt.goto('https://www.youtube.com/watch?v=aaaaaaaaaaa');
+    await yt.bringToFront();
+    await yt.waitForFunction(() => document.querySelector('video').readyState >= 1);
+    assert.equal((await send('TOGGLE_SUBTITLES')).active, true);
+    await until('the job of the video', () => urls().length === 1);
+    // The title changes after the address, as on YouTube: the restart comes 1.5 s after the
+    // address was seen (within 1 s), or at the new title if that is later
+    const go = async (url, title) => {
+      await yt.evaluate((url) => history.pushState({}, '', url), url);
+      await yt.waitForTimeout(1200);
+      await yt.evaluate((title) => { document.title = title; }, title);
+    };
+    await go('/', 'YouTube');  // the video plays on
+    await yt.waitForTimeout(2500);
+    assert.deepEqual(urls(), ['https://www.youtube.com/watch?v=aaaaaaaaaaa']);
+    const resting = await send('GET_STATUS');
+    assert.deepEqual([resting.active, resting.error], [true, '']);
+    await go('/watch?v=bbbbbbbbbbb', 'Next - YouTube');
+    await until('the job of the next video', () => urls().length === 2);
+    assert.equal(urls()[1], 'https://www.youtube.com/watch?v=bbbbbbbbbbb');
+    // Left while Yume still waits for a video: the one that then plays on the home page is not it
+    await yt.evaluate(() => document.querySelector('video').remove());
+    await go('/watch?v=ccccccccccc', 'Third - YouTube');
+    await yt.waitForTimeout(1500);
+    await yt.evaluate(() => {
+      history.pushState({}, '', '/');
+      const v = Object.assign(document.createElement('video'), { src: '/media.wav', muted: true });
+      v.style = 'width:400px;height:225px';
+      document.body.append(v);
+    });
+    await yt.waitForTimeout(3500);
+    const home = await send('GET_STATUS');
+    assert.deepEqual([home.active, home.error], [true, '']);
+    await go('/watch?v=ddddddddddd', 'Fourth - YouTube');
+    await until('the job of the fourth video', () => urls().length === 3);
+    assert.equal(urls()[2], 'https://www.youtube.com/watch?v=ddddddddddd');
+  } finally {
+    await yt.close();
+    await context.unroute('https://www.youtube.com/**');
+    await page.bringToFront();
+  }
 });
 
 test('Enable with Yume not running says how to start it', async () => {

@@ -107,7 +107,7 @@ def test_posix_ctrl_c_and_ctrl_d_interrupt(key):
 def test_not_a_terminal_falls_back_to_numbered_input():
     with patch.object(ui.sys.stdin, "isatty", return_value=False), patch.object(ui, "ask_choice", return_value=1) as ac:
         assert ui.ask_arrow("Pick", OPTS) == 1
-    ac.assert_called_once_with("Pick", OPTS, 0, True)
+    ac.assert_called_once_with("Pick", OPTS, 0, True, None)
 
 
 def test_no_options():
@@ -125,7 +125,7 @@ def test_a_terminal_without_raw_mode_falls_back_to_numbered_input():
         patch.object(ui, "ask_choice", return_value=2) as ac,
     ):
         assert ui.ask_arrow("Pick", OPTS, default=1, allow_back=False) == 2
-    ac.assert_called_once_with("Pick", OPTS, 1, False)
+    ac.assert_called_once_with("Pick", OPTS, 1, False, None)
 
 
 def choose(replies, **kw):
@@ -154,11 +154,34 @@ def choose(replies, **kw):
         (["x", "9", "0", "2"], {}, 1),  # asked again until the answer is valid
         (["b", "1"], {"allow_back": False}, 0),
         ([EOFError()], {}, -1),
-        ([KeyboardInterrupt()], {"default": 1, "allow_back": False}, 1),
+        ([KeyboardInterrupt()], {}, -1),
+        ([EOFError()], {"default": 1, "allow_back": False}, 1),
     ],
 )
 def test_ask_choice(replies, kw, expected, capsys):
     assert choose(replies, **kw) == expected
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda: ui.ask_yn("Install it now?", True),
+        lambda: ui.ask_yn("Remove it?", False),  # No would go on to the next step of the removal
+        lambda: ui.ask_input("Ollama model to pull", "qwen2.5:7b"),
+        lambda: ui.ask_choice("", [("Install all", None)], allow_back=False),
+    ],
+    ids=["yes by default", "no by default", "a filled-in answer", "a choice without Back"],
+)
+def test_ctrl_c_never_answers_a_question(ask, capsys):
+    """Ctrl+C at "Install it now? [Y/n]" meant Yes and started the download."""
+    with patch("builtins.input", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        ask()
+
+
+def test_with_no_one_to_ask_the_default_stands_unless_the_caller_says_otherwise(capsys):
+    with patch("builtins.input", side_effect=EOFError):
+        assert ui.ask_yn("Go on?") is True
+        assert ui.ask_yn("Download 700 MB?", unattended=False) is False
 
 
 def test_ask_choice_marks_the_default_and_shows_descriptions(capsys):

@@ -88,10 +88,10 @@
           </div>
         </div>
         <div class="yume-timing">
-          <span class="setting-label">Timing</span>
+          <span class="setting-label">Timing <span id="timingHint" class="setting-hint yume-timing-hint">&minus; earlier &middot; + later</span></span>
           <div class="setting-value-group">
-            <input type="range" id="timingOffset" aria-label="Subtitle timing offset" min="-30" max="30" value="0" step="1" class="yume-range">
-              <input type="number" id="timingOffsetVal" aria-label="Timing offset in seconds" class="yume-input" style="width:60px;text-align:center" min="-3" max="3" step="0.1" value="0.0">
+            <input type="range" id="timingOffset" aria-label="Subtitle timing offset" aria-describedby="timingHint" aria-valuetext="0.0 seconds, on time" min="-30" max="30" value="0" step="1" class="yume-range">
+              <input type="number" id="timingOffsetVal" aria-label="Timing offset in seconds" aria-describedby="timingHint" class="yume-input" style="width:60px;text-align:center" min="-3" max="3" step="0.1" value="0.0">
               <span class="setting-unit">s</span>
           </div>
         </div>
@@ -109,6 +109,7 @@
         <label class="yume-field">Subtitle style
           <select id="subtitleStyle" class="yume-select"><option value="plain">Plain box, best for reading</option><option value="outline">Outline, no box</option><option value="slip">Paper slip</option><option value="night">Night</option><option value="karaoke">Karaoke, for songs</option><option value="vertical">Vertical, Japanese and Chinese</option></select>
         </label>
+        <div id="verticalHint" class="setting-hint" role="status" style="display:none">Select Japanese or Chinese in Watch &rarr; From to use vertical subtitles.</div>
         <div class="setting-card">
           <div class="setting-row">
             <span class="setting-label">Progress counter</span>
@@ -321,6 +322,8 @@
           Switch Model
         </button>
         <div id="modelSwitchStatus" class="status-message" role="status" style="margin-top:4px"></div>
+        <!-- Not in the status above: a screen reader would read every second out -->
+        <div id="modelSwitchElapsed" class="setting-hint"></div>
         <div class="hallucination-info" style="margin-top:6px">
           Smaller models = faster but less accurate. Open videos are re-transcribed with the new model
           (each model keeps its own saved transcripts). VRAM figures are for float16; the translation model

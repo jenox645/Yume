@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import threading
 import time
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -361,3 +363,129 @@ def test_translation_cache_key_changes_with_custom_prompt():
     settings["prompt"] = "Translate {src} to casual {tgt}."
     assert tr.model_id() != plain
     assert tr.model_id().startswith("ollama:m:")
+
+
+def test_a_new_video_does_not_wait_for_another_songs_separation(monkeypatch):
+    # POST /jobs asks whether to separate, with the manager's lock held: it waited for the
+    # song being separated, and so did every poll and the popup
+    started, release = threading.Event(), threading.Event()
+
+    def model():
+        started.set()
+        release.wait(10)
+        raise RuntimeError("stopped by the test")
+
+    for name in ("julius", "torch", "demucs", "demucs.apply"):
+        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(apply_model=None))
+    monkeypatch.setattr(_separate, "_get_model", model)
+    monkeypatch.setattr(_separate, "_checked", True)
+    monkeypatch.setattr(_separate, "_reason", "")
+    monkeypatch.setattr(_state, "vocal_isolation", True)
+
+    def separate():
+        with pytest.raises(RuntimeError):
+            _separate.isolate(np.zeros((2, 10), np.float32))
+
+    answer = []
+    song = threading.Thread(target=separate)
+    new_video = threading.Thread(target=lambda: answer.append(_separate.wanted(240)))
+    song.start()
+    try:
+        assert started.wait(5)
+        new_video.start()
+        new_video.join(timeout=1)
+        assert answer == [True], "asking about a new video waited for the separation"
+    finally:
+        release.set()
+        song.join(timeout=5)
+        new_video.join(timeout=5)
+
+
+def test_a_song_streamed_region_by_region_is_cached_as_the_mix(pipeline, monkeypatch):
+    # The download failed, so nothing is separated: cached as the vocals', the mix's text
+    # stayed for good, also once the download worked again
+    monkeypatch.setattr(_separate, "wanted", lambda duration: True)
+    wav = pipeline.download.return_value[0]
+    with (
+        patch.object(_download, "download_full_audio", return_value=(None, "HTTP Error 403")),
+        patch.object(_stream, "get_stream_url", return_value="https://rr1.googlevideo.com/a"),
+        patch.object(_stream, "download_audio_segment", return_value=wav),
+    ):
+        job = pipeline.jobs.create({**PARAMS, "video_id": "streamed-song", "duration": 61})
+        assert job.isolate
+        assert _run(pipeline.jobs, job)["status"] == "done"
+    assert job.mode == "stream"
+    assert _state.store.get_transcripts("streamed-song", "ja", _state.model_name + _separate.MODEL_SUFFIX) == {}
+    assert set(_state.store.get_transcripts("streamed-song", "ja", _state.model_name)) == set(job.regions)
+
+
+def test_a_talk_opened_again_keeps_its_karaoke(pipeline, monkeypatch):
+    # The preview loaded the word times saved for the vocals (none); the talk is not separated
+    monkeypatch.setattr(_separate, "wanted", lambda duration: True)
+    words = [[1.0, 3.0, 0, 5]]
+    _state.store.put_video("talk", "https://x", "t", 95.0, [[0.0, 50.0], [50.0, 95.0]])
+    for start, end in ((0.0, 50.0), (50.0, 95.0)):
+        line = _raw(start + 1.0, start + 3.0, "こんにちは")
+        _state.store.put_transcript("talk", "ja", _state.model_name, start, end, [line])
+        _state.store.put_word_times("talk", "ja", _state.model_name, [(start + 1.0, "こんにちは", words)])
+    with (
+        patch.object(_stream, "stream_category", return_value="News & Politics"),
+        patch.object(_stream, "download_audio_segment", return_value=pipeline.download.return_value[0]),
+    ):
+        snap = _run(pipeline.jobs, pipeline.jobs.create({**PARAMS, "video_id": "talk", "duration": 95}))
+    assert [s["words"] for s in snap["segments"]] == [words, words]
+
+
+def test_enable_again_hears_the_region_a_blacklisted_line_had_filled(pipeline):
+    # The audio of a finished job is freed, so its next visit should hear the region again;
+    # the next visit got the same finished job back, blank region included
+    job = pipeline.jobs.create(PARAMS)
+    _run(pipeline.jobs, job)
+    _state.user_blacklist = ["こんにちは"]
+    pipeline.jobs.refilter()
+    downloads = pipeline.download.call_count
+    again = pipeline.jobs.create(PARAMS)
+    assert again is not job
+    _run(pipeline.jobs, again)
+    assert pipeline.download.call_count == downloads + 1  # its audio is back, to be heard
+
+
+def test_a_song_skipped_while_another_is_separated_is_not_separated(pipeline, monkeypatch):
+    # It waited its turn, then was separated all the same, ahead of the song on screen
+    started, release, separated = threading.Event(), threading.Event(), []
+
+    def model():
+        separated.append(1)
+        started.set()
+        release.wait(10)
+        raise RuntimeError("stopped by the test")
+
+    for name in ("julius", "torch", "demucs", "demucs.apply"):
+        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(apply_model=None))
+    monkeypatch.setattr(_separate, "_get_model", model)
+    monkeypatch.setattr(_separate, "read_stereo", lambda path: np.zeros((2, 10), np.float32))
+    monkeypatch.setattr(_stream, "stream_category", lambda url: "Music")
+    first, skipped = (_job.Job((v, "ja", "", "m"), {"language": "ja", "url": "https://x"}) for v in ("a", "b"))
+    first.isolate = skipped.isolate = True
+    with pipeline.jobs.lock:
+        pipeline.jobs.jobs[first.id] = first
+        pipeline.jobs.jobs[skipped.id] = skipped
+        pipeline.jobs.by_key[skipped.key] = skipped.id
+    wav = pipeline.download.return_value[0]
+    one = threading.Thread(target=pipeline.jobs._isolate, args=(first, wav, 60))
+    two = threading.Thread(target=pipeline.jobs._use_audio, args=(skipped, wav, {}, {}))
+    one.start()
+    try:
+        assert started.wait(5)
+        two.start()
+        deadline = time.time() + 5
+        while skipped.status != "separating" and time.time() < deadline:
+            time.sleep(0.01)
+        assert skipped.status == "separating"
+        pipeline.jobs.leave(skipped)
+    finally:
+        release.set()
+        one.join(timeout=5)
+        two.join(timeout=5)
+    assert len(separated) == 1
+    assert pipeline.jobs.get(skipped.id) is None and skipped.audio is None  # coming back starts over

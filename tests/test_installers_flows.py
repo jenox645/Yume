@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import sys
+import subprocess
 import tarfile
 import types
 import zipfile
@@ -103,6 +104,20 @@ class TestArchives:
         inst._extract_ffmpeg(z)
         assert sorted(p.name for p in tools.iterdir()) == ["ffmpeg.exe", "ffprobe.exe"]  # and the archive is gone
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows permissions")
+    def test_ffmpeg_gets_the_permissions_of_tools(self, tools):
+        """Moved out of a temp folder, which Python closes to other accounts, it kept that
+        folder's: installed once as administrator, it could not be run without."""
+        subprocess.run(["icacls", str(tools), "/grant", "*S-1-1-0:(OI)(CI)RX"], check=True, capture_output=True)
+        inst._extract_ffmpeg(self._zip(tools / "ffmpeg.zip", ["b/bin/ffmpeg.exe"]))
+        (tools / "other.exe").write_text("x")
+
+        def access(name):
+            out = subprocess.run(["icacls", name], cwd=tools, capture_output=True, check=True).stdout
+            return sorted(out.replace(name.encode(), b"").split())
+
+        assert access("ffmpeg.exe") == access("other.exe")
+
     def test_ffmpeg_tar_never_writes_outside_tools(self, tools, monkeypatch):
         monkeypatch.setattr(inst, "IS_WIN", False)
         modes = []
@@ -116,6 +131,41 @@ class TestArchives:
         inst._extract_ffmpeg(archive)
         assert sorted(p.name for p in tools.iterdir()) == ["ffmpeg", "ffprobe"]
         assert sorted(n for n, mode in modes if mode == inst.UNIX_EXEC_MODE) == ["ffmpeg", "ffprobe"]  # executable
+
+
+class TestInterruptedExtraction:
+    """Ctrl+C (or a crash) while an archive is extracted: half a program must not
+    sit in tools/, where every check takes it for an installed one."""
+
+    @pytest.fixture
+    def cut_short(self, monkeypatch):
+        def copy(src, dst, *a):
+            dst.write(src.read(2))
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("shutil.copyfileobj", copy)
+        monkeypatch.setattr(inst, "_download_verified", lambda key, dest, label: True)
+
+    def _zip(self, path, *names):
+        with zipfile.ZipFile(path, "w") as zf:
+            for name in names:
+                zf.writestr(name, "a whole program")
+
+    def test_ffmpeg(self, tools, said, monkeypatch, cut_short, capsys):
+        monkeypatch.setattr(inst, "IS_WIN", True)
+        monkeypatch.setattr(inst, "IS_LIN", False)
+        (tools / "ffprobe.exe").write_text("the old one")
+        self._zip(tools / "ffmpeg.zip", "b/bin/ffmpeg.exe", "b/bin/ffprobe.exe")
+        with pytest.raises(KeyboardInterrupt):
+            inst.install_ffmpeg()
+        assert not (tools / "ffmpeg.exe").exists()
+        assert (tools / "ffprobe.exe").read_text() == "the old one"
+
+    def test_deno(self, tools, said, cut_short):
+        self._zip(tools / "deno.zip", f"deno{inst.EXE}")
+        with pytest.raises(KeyboardInterrupt):
+            inst._install_deno_exe()
+        assert not (tools / f"deno{inst.EXE}").exists()
 
 
 class TestFfmpeg:

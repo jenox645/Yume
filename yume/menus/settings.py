@@ -134,7 +134,11 @@ def settings_menu(cfg: dict) -> None:
         ("Translation prompt", "Customize how the AI translates (tone, style, rules)", _menu_translation_prompt),
         ("Romanization prompt", "Customize how the AI romanizes non-Latin text", _menu_romanization_prompt),
         ("YouTube auth", "How Yume accesses YouTube (Deno bot bypass or browser cookies)", _menu_yt_auth),
-        ("One-click start", "Let the extension start/stop Yume by itself, auto-stop delay", menu_one_click),
+        (
+            "One-click start",
+            "Let Turn subtitles on start and stop Yume from your browser, auto-stop delay",
+            menu_one_click,
+        ),
         ("Export config", "Save settings to a backup file", _export_config),
         ("Import config", "Load settings from a backup file", _import_config),
         ("Reset to defaults", None, _reset_config),

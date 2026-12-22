@@ -209,10 +209,10 @@ def switch_model():
     new_model, err = _requested_model(_json_body().get("model"))
     if err:
         return jsonify(err), 400
-    if not _state.model_switch_lock.acquire(blocking=False):
-        return jsonify({"error": "A model switch is already in progress"}), 409
+    if not _state.model_switch_lock.acquire(blocking=False):  # also held while the first model loads
+        return jsonify({"error": "Whisper is still loading a model: try again once it is ready"}), 409
     try:
-        if new_model == _state.model_name:
+        if new_model == _state.model_name and _state.model is not None:
             return jsonify({"status": "already_loaded", "model": _state.model_name})
         return _swap_model(new_model)
     finally:
@@ -266,6 +266,7 @@ def _swap_model(new_model):
         _state.model = new_whisper
         # The friendly name from config described the OLD model
         _state.model_display_name = ""
+        _state.load_error = ""  # the first model may not have loaded: this one did
         _model.close_whisper(replaced)
     # Jobs belong to the old model; clients recreate theirs on the next poll
     # (404) and get transcripts for the new model.
@@ -463,7 +464,7 @@ def library_delete():
     video_key = str(_json_body().get("video_key") or "")
     if not video_key:
         return jsonify({"error": "video_key is required"}), 400
-    _state.store.delete_video(video_key)
+    _state.jobs.delete_video(video_key)
     return jsonify({"success": True})
 
 

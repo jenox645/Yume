@@ -4,6 +4,7 @@ the real protocol. The real one is measured by tests/gold (it needs a GPU)."""
 import json
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -132,6 +133,22 @@ def test_a_crash_mid_video_restarts_it_and_hears_the_region_again(engine):
     segments, _info = model.transcribe(AUDIO, language="ko")
     assert next(segments).text == " 안녕 "
     assert model.port != first_port
+
+
+def test_whisper_server_outlives_the_thread_that_loaded_it(engine):
+    """Linux ends the child with the thread that started it (prctl(2)), and the loader
+    thread is gone once the model is up: every start on an AMD card lost its engine."""
+    started_by, real_popen = [], _whispercpp.subprocess.Popen
+
+    def popen(*args, **kw):
+        started_by.append(threading.current_thread())
+        return real_popen(*args, **kw)
+
+    with patch.object(_whispercpp.subprocess, "Popen", popen):
+        loader = threading.Thread(target=engine)
+        loader.start()
+        loader.join()
+    assert started_by[0].is_alive()
 
 
 def test_a_swap_never_reaches_the_model_it_closed(engine):

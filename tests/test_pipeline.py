@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 import sys
 import threading
 import time
 import types
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "server"))
 
+import _align  # noqa: E402
 import _audio  # noqa: E402
 import _download  # noqa: E402
 import _export  # noqa: E402
@@ -32,6 +34,7 @@ from pipeline_fakes import (
     LONG,
     PARAMS,
     RAP,
+    SR,
     TAIL_LEFT,
     TAIL_RIGHT,
     _FlakyModel,
@@ -473,6 +476,7 @@ def test_vocals_are_separated_after_the_preview_not_during_it(pipeline):
 )
 def test_videos_filed_as_talk_are_not_separated(pipeline, category, separated):
     job = _job.Job(("v", "ar", "", "m+htdemucs"), {"language": "ar", "url": "https://x/a"})
+    pipeline.jobs.jobs[job.id] = job
     with (
         patch.object(_stream, "stream_category", return_value=category),
         patch.object(_separate, "read_stereo", return_value=None) as read,
@@ -594,6 +598,7 @@ def test_translation_test_reports_any_failure_as_json(monkeypatch):
 
 def test_model_switch_rejects_bad_requests(monkeypatch, tmp_path):
     monkeypatch.setattr(_state, "model_name", "large-v3-turbo")
+    monkeypatch.setattr(_state, "model", "whisper")
     assert _switch({}) == (400, {"error": "Missing 'model' field"})
     code, out = _switch({"model": "medium.en"})  # English-only: useless for Yume
     assert code == 400 and "large-v3" in out["valid"]
@@ -630,6 +635,57 @@ def test_model_switch_swaps_or_keeps_the_old_model(monkeypatch, tmp_path):
         code, out = _switch({"model": str(tmp_path)})
     assert (code, out) == (200, {"status": "ok", "model": str(tmp_path.resolve()), "previous": "small"})
     assert _state.model == "new-whisper" and saved == [str(tmp_path.resolve())] and len(dropped) == 1
+
+
+@pytest.mark.parametrize("pick", ["small", "large-v3"], ids=["a smaller model", "the same model again"])
+def test_a_model_switch_mends_a_server_whose_model_did_not_load(monkeypatch, pick):
+    """The load error says to pick a smaller model: the switch said "ok", then every
+    video still failed with that error. The same model again was "already loaded"."""
+    import _api
+
+    monkeypatch.setattr(_state, "model_name", "large-v3")
+    monkeypatch.setattr(_state, "model", None)
+    monkeypatch.setattr(_state, "load_error", "CUDA out of memory")
+    monkeypatch.setattr(_state, "jobs", None)
+    monkeypatch.setattr(_api._settings, "persist_whisper_model", lambda model: None)
+    with patch.object(_api._model, "load_whisper", return_value="new-whisper"):
+        code, out = _switch({"model": pick})
+    assert (code, out["status"], out["model"]) == (200, "ok", pick)
+    assert (_state.model, _state.load_error) == ("new-whisper", "")
+
+
+def test_a_switch_waits_for_the_first_model_to_load(monkeypatch):
+    """Switched while the server was still loading: the first model arrived last and
+    replaced the new one, under the new one's name."""
+    import _api
+
+    loading, go = threading.Event(), threading.Event()
+    first = MagicMock()
+    first.transcribe.return_value = (iter(()), None)
+
+    def load(name):
+        if name == "large-v3":
+            loading.set()
+            go.wait(10)
+            return first
+        return "small-whisper"
+
+    monkeypatch.setattr(_state, "model_name", "large-v3")
+    monkeypatch.setattr(_state, "model", None)
+    monkeypatch.setattr(_state, "device", "cpu")
+    monkeypatch.setattr(_state, "jobs", None)
+    monkeypatch.setattr(_api._settings, "persist_whisper_model", lambda model: None)
+    monkeypatch.setattr(_api._model, "set_low_priority", lambda: None)
+    with patch.object(_api._model, "load_whisper", side_effect=load):
+        args = types.SimpleNamespace(prewarm=False, port=5001)
+        loader = threading.Thread(target=_api._model.load_model, args=(args,))
+        loader.start()
+        assert loading.wait(10)
+        code, out = _switch({"model": "small"})
+        go.set()
+        loader.join(10)
+    assert (_state.model_name, _state.model) == ("large-v3", first)
+    assert code == 409 and "loading" in out["error"]
 
 
 def test_cookie_hint_only_where_cookies_could_help(monkeypatch):
@@ -783,6 +839,46 @@ def test_library_export_shows_cached_translations_as_a_live_job_does(pipeline):
     store.put_translation("ja", "English", "old-model", "くらさきに", "IN THE PROVINCE")  # cached before _unshout
     srt, n = _export.library_export("caps", "ja", "m", "English")
     assert n == 1 and "In the province" in srt and "IN THE PROVINCE" not in srt
+
+
+def test_library_export_leaves_out_the_junk_a_live_job_leaves_out(pipeline):
+    store = _state.store
+    store.put_video("junk", "u", "t", 30.0, [[0.0, 30.0]])
+    store.put_transcript("junk", "ja", "m", 0.0, 30.0, [_raw(1.0, 2.0, "今日はとてもいい天気です")])
+    store.put_translation("ja", "English", "old-model", "今日はとてもいい天気です", "{")  # cached before is_junk_reply
+    srt, n = _export.library_export("junk", "ja", "m", "English")
+    assert n == 1 and "{" not in srt
+
+
+def test_a_video_deleted_from_history_is_heard_again(pipeline):
+    # Its finished job stayed, and gave back the lines the user had just deleted
+    first = pipeline.jobs.create(PARAMS)
+    other = pipeline.jobs.create({**PARAMS, "video_id": "other"})
+    _run(pipeline.jobs, first)
+    pipeline.jobs.leave(first)
+    pipeline.jobs.delete_video(first.video_key)
+    assert _state.store.get_transcripts(first.video_key, "ja", first.model) == {}
+    assert pipeline.jobs.get(first.id) is None and pipeline.jobs.get(other.id) is other
+    assert pipeline.jobs.create(PARAMS) is not first
+
+
+def test_deleting_the_video_on_screen_does_not_bring_it_back(pipeline):
+    # Its page got a 404, made the job again, and the video was downloaded and back in History
+    job = pipeline.jobs.create(PARAMS)
+    _run(pipeline.jobs, job)
+    pipeline.jobs.delete_video(job.video_key)
+    assert pipeline.jobs.get(job.id) is job  # the page keeps its lines
+    assert _state.store.library() == []
+    assert pipeline.jobs.create(PARAMS) is not job  # turned on again: heard again
+
+
+def test_no_job_is_made_from_a_video_being_deleted(pipeline):
+    job = pipeline.jobs.create(PARAMS)
+    _run(pipeline.jobs, job)
+    held = []
+    with patch.object(_state.store, "delete_video", side_effect=lambda key: held.append(pipeline.jobs.lock.locked())):
+        pipeline.jobs.delete_video(job.video_key)
+    assert held == [True]
 
 
 def test_library_export_shows_a_long_line_heard_by_both_regions_once(pipeline):
@@ -1014,3 +1110,143 @@ def test_repeated_llm_errors_surface_notice_without_clobbering_language_notice(p
     job.notice = "This video sounds like English, but Yume is set to Japanese."
     pipeline.jobs._llm_done(job, "translate", [batch[1]], ["Hello"])
     assert "sounds like English" in job.notice
+
+
+@pytest.mark.parametrize("kind", ["translate", "romanize"])
+def test_enable_again_retries_the_lines_the_translator_gave_up_on(pipeline, kind):
+    # A wrong model name: every line failed three times. The viewer fixed it, turned the
+    # subtitles off and on, and still saw the original text only: the same job came back
+    broken = _translate.TranslationError("HTTP 404: model not found")
+    params = {**PARAMS, "language": "ar", "target": "English" if kind == "translate" else "", "romanize": True}
+    call = "translate_batch" if kind == "translate" else "romanize_batch"
+    with patch.object(pipeline.translator, call, side_effect=broken):
+        job = pipeline.jobs.create(params)
+        deadline = time.time() + 20
+        while time.time() < deadline and job.status != "done":
+            pipeline.jobs.poll(job, 0)
+            with job.lock:
+                job.llm_backoff_until = 0  # skip the 10 s back-off
+            time.sleep(0.02)
+    field = "translation" if kind == "translate" else "romaji"
+    assert job.status == "done" and not any(s[field] for s in job.snapshot(0)["segments"])
+
+    snap = _run(pipeline.jobs, pipeline.jobs.create(params))
+    assert snap["segments"] and all(s[field] for s in snap["segments"])
+    assert snap["notice"] == ""
+
+
+def _switched_while_whisper_was_busy(monkeypatch, hear):
+    """Run hear() as the worker does when a model switch has the lock: the new model hears."""
+    monkeypatch.setattr(_state, "model_name", "large-v3-turbo")
+    with _state.transcribe_lock:
+        worker = threading.Thread(target=hear)
+        worker.start()
+        time.sleep(0.1)  # let it reach the lock
+        monkeypatch.setattr(_state, "model_name", "tiny")
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+
+
+def test_a_region_heard_by_the_new_model_is_not_cached_as_the_old_ones(pipeline, monkeypatch):
+    monkeypatch.setattr(_state, "model_name", "large-v3-turbo")
+    job = _job.Job(("switch", "ja", "", "large-v3-turbo"), {"language": "ja"})
+    job.status, job.audio = "transcribing", np.full(SR * 50, 0.2, dtype=np.float32)
+    job.regions, job.region_state = [(0.0, 25.0), (25.0, 50.0)], ["running", "pending"]
+    _switched_while_whisper_was_busy(monkeypatch, lambda: pipeline.jobs._transcribe_region(job, 0))
+    assert _state.store.get_transcripts("switch", "ja", "large-v3-turbo") == {}
+
+
+def test_a_preview_heard_by_the_new_model_is_not_cached_as_the_old_ones(pipeline, monkeypatch):
+    monkeypatch.setattr(_state, "model_name", "large-v3-turbo")
+    job = _job.Job(("switch", "ja", "", "large-v3-turbo"), {"language": "ja"})
+    job.status, job.regions, job.region_state = "transcribing", [(0.0, 25.0)], ["pending"]
+    with pipeline.jobs.lock:
+        pipeline.jobs.jobs[job.id] = job
+    pipeline.jobs.leave(job)  # the worker stays out of it: only the preview hears region 0
+    audio = np.full(SR * 30, 0.2, dtype=np.float32)
+    with (
+        patch.object(_stream, "download_audio_segment", return_value="p.wav"),
+        patch.object(_audio, "load_audio", return_value=audio),
+    ):
+        _switched_while_whisper_was_busy(monkeypatch, lambda: pipeline.jobs._preview(job))
+    assert _state.store.get_transcripts("switch", "ja", "large-v3-turbo") == {}
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_a_translation_in_flight_is_not_cached_under_another_model(pipeline, changed):
+    # The model was changed in the settings while the old one was answering. The settings are
+    # read again for every request, so the lines of one batch can even come from both
+    ids = ["old"]
+
+    def translate_batch(texts, *_a, **_k):
+        if changed:
+            ids.append("new")
+        return ["Hello"] * len(texts)
+
+    pipeline.translator.model_id = lambda: ids[-1]
+    pipeline.translator.translate_batch = translate_batch
+    job = _job.Job(("inflight", "ja", "English", "m"), {"language": "ja", "target": "English"})
+    job.status, job.regions, job.region_state = "transcribing", [(0.0, 25.0)], ["running"]
+    job.add_region(0, [_raw(1.0, 3.0, "こんにちは")])
+    with pipeline.jobs.lock:
+        pipeline.jobs.jobs[job.id] = job
+    snap = _run(pipeline.jobs, job)
+    assert [s["translation"] for s in snap["segments"]] == ["Hello"]  # shown all the same
+    cached = {m: _state.store.get_translations("ja", "English", m, ["こんにちは"]) for m in ("old", "new")}
+    assert cached == {"old": {} if changed else {"こんにちは": "Hello"}, "new": {}}
+
+
+@pytest.mark.parametrize(
+    ("write", "params", "field"),
+    [
+        ("put_translation", {}, "translation"),
+        ("put_romanization", {"language": "ar", "target": "", "romanize": True}, "romaji"),
+    ],
+)
+def test_a_cache_that_cannot_be_written_does_not_stop_the_translator(pipeline, write, params, field):
+    # A full disk: the error ended the LLM thread, and every video stayed "translating"
+    with patch.object(_state.store, write, side_effect=sqlite3.OperationalError("database or disk is full")):
+        snap = _run(pipeline.jobs, pipeline.jobs.create({**PARAMS, **params}), timeout=5)
+    assert snap["segments"] and all(s[field] for s in snap["segments"])
+
+
+@pytest.mark.parametrize("write", ["put_video", "put_transcript", "put_word_times"])
+def test_a_cache_that_cannot_be_written_does_not_cost_the_lines(pipeline, monkeypatch, write):
+    # A full disk: the video failed, or its regions did, with their lines already heard
+    monkeypatch.setattr(
+        _align, "word_times", lambda _audio, _at, lines, _lang: {i: [[0, 1, 1]] for i in range(len(lines))}
+    )
+    with patch.object(_state.store, write, side_effect=sqlite3.OperationalError("database or disk is full")) as put:
+        snap = _run(pipeline.jobs, pipeline.jobs.create(PARAMS), timeout=10)
+    assert put.called
+    assert snap["status"] == "done" and snap["segments"]
+    assert "failed" not in pipeline.jobs.get(snap["id"]).region_state
+
+
+def test_karaoke_timed_by_the_new_model_is_not_cached_as_the_old_ones(pipeline, monkeypatch):
+    monkeypatch.setattr(_state, "model_name", "large-v3-turbo")
+    job = _job.Job(("switch", "ja", "", "large-v3-turbo"), {"language": "ja"})
+    job.regions, job.region_state = [(0.0, 25.0)], ["running"]
+    with job.lock:
+        job.add_region(0, [_raw(2.0, 5.0, "こんにちは")])
+
+    def switched_meanwhile(_audio, _at, _lines, _lang):
+        monkeypatch.setattr(_state, "model_name", "small")
+        return {0: [[2.0, 5.0, 5]]}
+
+    monkeypatch.setattr(_align, "word_times", switched_meanwhile)
+    pipeline.jobs._time_words(job, 0, np.zeros(SR, dtype=np.float32), 0.0)
+    assert _state.store.get_word_times("switch", "ja", "large-v3-turbo") == {}
+
+
+def test_streaming_regions_keeps_the_plan_and_the_lines_already_cached(pipeline):
+    _state.store.put_video("part", "https://x", "t", 50.0, [[0.0, 22.0], [22.0, 50.0]])
+    _state.store.put_transcript("part", "ja", _state.model_name, 0.0, 22.0, [_raw(2.0, 5.0, "保存された行です")])
+    with (
+        patch.object(_download, "download_full_audio", return_value=(None, "HTTP Error 403")),
+        patch.object(_stream, "get_stream_url", return_value="https://rr1.googlevideo.com/a"),
+        patch.object(_stream, "download_audio_segment", return_value=pipeline.download.return_value[0]) as heard,
+    ):
+        snap = _run(pipeline.jobs, pipeline.jobs.create({**PARAMS, "video_id": "part", "duration": 50}))
+    assert "保存された行です" in [s["text"] for s in snap["segments"]]
+    assert [c.args[1:] for c in heard.call_args_list] == [(22.0, 28.0)]  # only what was missing
