@@ -46,6 +46,30 @@ VRAM against 2.4 GB and a model swapped per job. Beside Hy-MT2-7B that leaves to
 Thin: KO is 3 talks and 2 songs, RU and AR are 2 songs each, and JA songs are mixed (one of the four got worse).
 Rerun with `python tests/gold/gold.py run base v3 ...` and `score`; data stays in `tests/gold/data/`.
 
+## Cohere Transcribe 2.0 (December 2026)
+
+Cohere's speech model, Apache-2.0, 14 languages with JA, ZH, KO and AR but **no Russian**. Its card claims about half
+of Whisper's errors on FLEURS in Japanese. Run with transformers 5.27.1 in bfloat16 on the same regions as the base and,
+for songs, the same vocal stems. Percent of errors over all clips of a language:
+
+| | JA talk | ZH talk | KO talk | AR talk | JA song | ZH song | KO song | AR song | Time, talks | VRAM (torch) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Whisper turbo | 9.1 | **6.2** | **11.3** | 17.4 | 7.5 | **24.2** | **6.1** | 50.5 | 5% of the audio | - |
+| Cohere 2.0 | 9.1 | 7.0 | 52.7 (one clip) | 12.7 | **7.4** | 25.5 | 6.3 | **30.1** | 16% | 4.4 GB |
+| Cohere 2.0 nano | 9.5 | 7.6 | 52.4 (one clip) | **12.5** | 33.9 | 31.8 | 13.7 | 50.3 | 8% | 1.1 GB |
+
+- The Korean talks are one clip at 186%: Cohere's text went in without Yume's filters, which take the same clip from
+  142% to 25% for Whisper. The other two are 1 to 2 points worse.
+- Arabic is the one win: 7 clips of 7 better with the large model, and 5 talks of 5 with the nano.
+- Times were taken with other work on the PC, one region at a time: read them as an order of size.
+- Only the text was scored. Cohere returns no lines with times: they would have to be built from its word times, which
+  its card evaluates on English, French and Dutch only.
+
+Not adopted: a tie in Japanese, Chinese and Korean, no Russian, and it brings PyTorch and transformers to every install.
+An optional engine for Arabic alone is worth a try, once its word times are checked.
+
+ctranslate2 4.9.1 against 4.8.4, same day: the same text on all 45 clips. Adopted.
+
 ## whisper.cpp on Vulkan, for AMD
 
 CTranslate2 has no AMD backend. whisper.cpp v1.9.5 has a Vulkan one, and Vulkan also runs on the RTX 3060, so it could be

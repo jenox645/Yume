@@ -144,6 +144,15 @@ function _withTabTitle(request, sender) {
   return req;
 }
 
+// Subtitles are on in this tab, or stopped with an error. The browser keeps the badge, so it
+// outlives this worker, and clears it when the tab loads a page.
+function showBadge(tabId, { active, error }) {
+  Promise.all([
+    chrome.action.setBadgeBackgroundColor({ tabId, color: active ? '#3A66C4' : '#C8323A' }),
+    chrome.action.setBadgeText({ tabId, text: active ? 'on' : error ? '!' : '' }),
+  ]).catch(() => { /* the tab was closed */ });
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;  // only our own scripts
   if (message.type === 'API') {
@@ -154,6 +163,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     yumeCommand(message.cmd).then(sendResponse);
     return true;
   }
+  if (message.type === 'SUBTITLE_STATE') {
+    if (sender.tab) showBadge(sender.tab.id, message);
+    return false;
+  }
   if (message.type === 'PING') {
     sendResponse({ pong: true });
     return false;
@@ -163,15 +176,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // ============================================================================
-// KEYBOARD SHORTCUT (Alt+Y → toggle subtitles on the active tab)
+// KEYBOARD SHORTCUTS (manifest "commands") → the active tab's content script
 // ============================================================================
+
+const SHORTCUTS = {
+  'toggle-subtitles': { action: 'TOGGLE_SUBTITLES' },
+  'subtitles-earlier': { action: 'SHIFT_TIMING', by: -3 },  // tenths of a second, as timingOffset is stored
+  'subtitles-later': { action: 'SHIFT_TIMING', by: 3 },
+  'toggle-translation': { action: 'TOGGLE_TRANSLATION' },
+};
 
 // Named (not an inline listener) so the browser test can press the shortcut
 async function onShortcut(command) {
-  if (command !== 'toggle-subtitles') return;
+  if (!SHORTCUTS[command]) return;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id) {
-    await chrome.tabs.sendMessage(tab.id, { action: 'TOGGLE_SUBTITLES' }).catch(() => {
+    await chrome.tabs.sendMessage(tab.id, SHORTCUTS[command]).catch(() => {
       /* no content script on this tab (browser page) */
     });
   }

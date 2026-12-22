@@ -9,7 +9,7 @@
 //   display-subtitle {original, english, romaji, confidence, timing}
 //   video-playing    {playing}
 //   display-status   {message, type}
-//   display-notice   {message}  — '' clears it
+//   display-notice   {message, language}  — '' clears it; language: the one heard, to switch to
 //   display-error    {message}
 //   chunk-progress   {done, total, complete, lines, translated, status, readyTo}
 //   prefetch-ready   — first visible line available
@@ -326,7 +326,7 @@ class SubtitleSession {
     this.progress = snap.progress;
     const changed = this._mergeSegments(snap.segments || []);
     this.rev = Math.max(this.rev, snap.rev || 0);
-    this._showNotice(snap.notice || '');
+    this._showNotice(snap.notice || '', snap.heard_language || '');
     if (changed) this._cuesChanged();
     const p = snap.progress || {};
     this._reportProgress(snap.status, p);
@@ -344,10 +344,10 @@ class SubtitleSession {
   // The video sounds like another language than the one picked: a line of
   // its own, above the subtitles (a status is hidden once lines play, and the
   // check needs two regions, so it comes after the first lines)
-  _showNotice(notice) {
+  _showNotice(notice, language) {
     if (notice === this.notice) return;
     this.notice = notice;
-    window.dispatchEvent(new CustomEvent('display-notice', { detail: { message: notice } }));
+    window.dispatchEvent(new CustomEvent('display-notice', { detail: { message: notice, language } }));
   }
 
   _mergeSegments(segments) {

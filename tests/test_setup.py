@@ -567,6 +567,16 @@ def test_youtube_auth_keeps_saved_choice_as_default_on_rerun():
         setup._choose_youtube_auth(cfg_lin, rerun=True)
     assert asked[0][2] == 1
 
+    # "No login" stays as it is: "Not now" changes nothing
+    asked.clear()
+    cfg_none = {"youtube_auth_method": "none"}
+    with (
+        patch.object(setup, "ask_arrow", side_effect=arrow),
+        patch.object(setup, "_install_with_retry", side_effect=AssertionError("nothing to install")),
+    ):
+        setup._choose_youtube_auth(cfg_none, rerun=True)
+    assert asked[0][2] == 2 and cfg_none == {"youtube_auth_method": "none"}
+
 
 def test_extension_guide_notes_firefox_temporary_addons_vanish_on_close(capsys):
     with patch.object(setup, "ask_yn", return_value=False):

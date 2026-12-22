@@ -539,8 +539,10 @@ class JobManager:
 
     def _time_words(self, job, idx, heard, at):
         """Karaoke timing of the region's shown lines (_align.py). After add_region, so it
-        times the lines as they were cleaned and cut. A failure only costs the karaoke."""
-        if not job.language:
+        times the lines as they were cleaned and cut. A failure only costs the karaoke.
+        Not on the CPU: it takes about as long as hearing the region, and the next lines
+        came too late. Karaoke sweeps over the line there."""
+        if not job.language or _state.device == "cpu":
             return
         with job.lock:
             region = job.regions[idx]

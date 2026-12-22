@@ -47,6 +47,27 @@
         "mac": "Alt+Y"
       },
       "description": "Toggle subtitles on/off"
+    },
+    "subtitles-earlier": {
+      "suggested_key": {
+        "default": "Alt+Comma",
+        "mac": "Alt+Comma"
+      },
+      "description": "Subtitles 0.3 s earlier"
+    },
+    "subtitles-later": {
+      "suggested_key": {
+        "default": "Alt+Period",
+        "mac": "Alt+Period"
+      },
+      "description": "Subtitles 0.3 s later"
+    },
+    "toggle-translation": {
+      "suggested_key": {
+        "default": "Alt+U",
+        "mac": "Alt+U"
+      },
+      "description": "Show or hide the translation"
     }
   },
 

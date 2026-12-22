@@ -138,6 +138,7 @@ button, select, input { font: inherit; color: inherit; }
 .setting-row, .status-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; }
 .setting-label { font-size: 15px; }
 .setting-hint { font-size: 13px; color: var(--sub); line-height: 1.35; }
+#shortcutHint { white-space: pre-line; }
 .setting-unit { font-size: 13px; color: var(--sub); }
 .setting-value-group { display: flex; align-items: center; gap: 8px; }
 .subsection-label { margin-top: 10px; font-size: 16px; font-weight: 700; border-bottom: 2px solid var(--ink); padding-bottom: 2px; }

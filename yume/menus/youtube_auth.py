@@ -36,6 +36,9 @@ def _explain_auth() -> None:
     info(f"{C.DIM}  Requires: internet connection + Deno installed (~35 MB).{C.RESET}")
     info(f"{C.DIM}  Yume runs a local server (port 4416) to generate tokens.{C.RESET}")
     print()
+    info(f"{C.BOLD}No login{C.RESET}")
+    info(f"{C.DIM}  Yume never reads your browser's cookies. YouTube refuses some videos.{C.RESET}")
+    print()
 
 
 def _menu_yt_auth(cfg: dict) -> None:
@@ -52,16 +55,28 @@ def _menu_yt_auth(cfg: dict) -> None:
             [
                 (cookies_label, "Uses your browser's YouTube login. No extra software."),
                 (deno_label, "Solves YouTube's bot challenge via a local server. Needs internet."),
+                ("No login", "Never reads your browser's cookies, on any site. Some videos will not download."),
                 ("Back", None),
             ],
-            default=0 if cur == "cookies" else 1,
+            default={"cookies": 0, "none": 2}.get(cur, 1),
         )
-        if ch == -1 or ch == 2:
+        if ch == -1 or ch == 3:
             return
         elif ch == 0:
             _use_cookies(cfg)
         elif ch == 1:
             _use_deno(cfg)
+        elif ch == 2:
+            _use_no_login(cfg)
+
+
+def _use_no_login(cfg: dict) -> None:
+    from config import save_config
+
+    cfg["youtube_auth_method"] = "none"
+    save_config(cfg)
+    success("Set to no login: your browser's cookies are never read")
+    pause()
 
 
 def _use_cookies(cfg: dict) -> None:

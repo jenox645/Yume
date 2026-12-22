@@ -78,6 +78,7 @@ async function openStubbedPopup(colorScheme, { connected = false } = {}) {
         },
       },
       storage: {
+        onChanged: { addListener: () => {} },
         local: {
           get: (_keys, cb) => {
             const res = isConnected ? { settings: { showRomaji: true, glassEnabled: true } } : {};
@@ -99,7 +100,10 @@ async function openStubbedPopup(colorScheme, { connected = false } = {}) {
         sendMessage: async () => ({ success: true, active: isConnected, hasVideo: true }),
       },
       commands: {
-        getAll: (cb) => cb([{ name: 'toggle-subtitles', shortcut: 'Alt+Y' }]),
+        getAll: (cb) => cb([
+          { name: 'toggle-subtitles', shortcut: 'Alt+Y', description: 'Toggle subtitles on/off' },
+          { name: 'subtitles-later', shortcut: 'Alt+Period', description: 'Subtitles 0.3 s later' },
+        ]),
       },
       permissions: {
         contains: async () => true,

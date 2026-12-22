@@ -362,11 +362,11 @@ def _missing_for_llamacpp(cfg: dict, gpu: dict, gf: list) -> list[str]:
 
 
 def _youtube_auth_default(cfg: dict, rerun: bool) -> int:
-    """Default index for YouTube auth (0 = cookies, 1 = Deno). On a re-run the
-    saved choice stays the default; on Windows a first setup prefers Deno."""
+    """Default index for YouTube auth (0 = cookies, 1 = Deno, 2 = leave it). On a re-run
+    the saved choice stays the default; on Windows a first setup prefers Deno."""
     saved = cfg.get("youtube_auth_method")
-    if rerun and saved in ("cookies", "deno"):
-        return 0 if saved == "cookies" else 1
+    if rerun and saved in ("cookies", "deno", "none"):  # "none" is kept by "Not now"
+        return ("cookies", "deno", "none").index(saved)
     if saved == "deno":
         return 1
     return 1 if IS_WIN else 0

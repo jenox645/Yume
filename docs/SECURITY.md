@@ -16,7 +16,7 @@ tools and models you choose to install).
 - No shell invocation — all subprocess calls use explicit argv lists; no `shell=True`, no `os.system()`, no `curl | sh`
 - XSS prevention — popup `innerHTML` content is escaped with `_escapeHtml()` (quotes included); the subtitle overlay uses `textContent` inside a closed Shadow DOM
 - Python dependencies pinned to exact versions (`==`), except `yt-dlp` (must track YouTube) and `llama-cpp-python` (wheel availability)
-- Browser cookies accessed read-only for YouTube authentication (never modified or stored)
+- Browser cookies accessed read-only, when a site refuses a download without them (never modified or stored); Settings → YouTube auth → No login turns that off
 - The one-click start helper (native messaging host) is registered per user, callable only by the Yume extension's ID, and only starts/stops Yume's own servers; `autostart off` removes it
 
 ## Threat model

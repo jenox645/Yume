@@ -41,8 +41,8 @@ def _status_tools(cfg: dict) -> None:
         p = find_tool(t)
         if p:
             rows.append([t, f"{C.GREEN}installed{C.RESET}", p])
-        elif t == "deno" and cfg.get("youtube_auth_method") == "cookies":
-            rows.append([t, f"{C.DIM}skipped{C.RESET}", "using cookies"])
+        elif t == "deno" and (method := cfg.get("youtube_auth_method")) in ("cookies", "none"):
+            rows.append([t, f"{C.DIM}skipped{C.RESET}", "using cookies" if method == "cookies" else "no login"])
         else:
             rows.append([t, f"{C.RED}MISSING{C.RESET}", "run Tools menu to install"])
     table(["Tool", "Status", "Path"], rows, col_styles=[C.CYAN, C.RESET, C.DIM], title="Tools")

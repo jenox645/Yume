@@ -119,6 +119,7 @@
     session.streamUrl = streamUrl;
     state.session = session;
     state.starting = true;
+    reportState();
     const done = session.start(video).catch((e) => {
       session.stop();  // releases its storage listener
       if (state.session !== session) return;  // stopped or restarted meanwhile
@@ -241,18 +242,24 @@
     reportState();
   });
   window.addEventListener('display-status', toWindow((w, d) => w.updateStatus(d.message, d.type)));
-  window.addEventListener('display-notice', toWindow((w, d) => w.showNotice(d.message)));
+  window.addEventListener('display-notice', toWindow((w, d) => w.showNotice(d.message, d.language)));
   window.addEventListener('chunk-progress', toWindow((w, d) => w.updateChunkProgress(d)));
   window.addEventListener('subtitle-window-closed', () => stop());
+  // Back to a page the browser had kept as it was: its badge was cleared on leaving
+  window.addEventListener('pageshow', (e) => { if (e.persisted) reportState(); });
 
   // Settings that change WHAT the server produces need a new job; display-only
   // settings are applied by SubtitleWindow / SubtitleSession themselves.
-  const JOB_SETTINGS = ['sourceLanguage', 'targetLanguage', 'showEnglish', 'whisperUrl'];
+  const JOB_SETTINGS = ['sourceLanguage', 'targetLanguage', 'whisperUrl'];
+  // The translation turned off is only hidden: the job keeps its lines, and they are
+  // back at once. Turned on, a job made without it (session.js: no target) starts over.
+  const needsNewJob = (o, n) => JOB_SETTINGS.some((key) => o[key] !== n[key])
+    || (o.showEnglish !== n.showEnglish && n.showEnglish !== false && !state.session?.params?.target);
   chrome.storage.onChanged.addListener((changes) => {
     if (!changes.settings || !state.active) return;
     const o = changes.settings.oldValue || {};
     const n = changes.settings.newValue || {};
-    if (JOB_SETTINGS.some((key) => o[key] !== n[key])) {
+    if (needsNewJob(o, n)) {
       restart('Reloading with new settings...', state.session?.streamUrl);  // the same video, from the same stream
     } else if (o.showRomaji !== n.showRomaji && state.session) {
       state.session.setRomanize(n.showRomaji === true);
@@ -267,6 +274,16 @@
     state.session.exportSubtitles(format).then(sendResponse);
     return true;
   }
+
+  // A keyboard shortcut changes a setting as the popup would, and says so in the window
+  function changeSetting(change, message, sendResponse) {
+    sendResponse({ success: state.active });
+    if (state.active) SubtitleWindow.saveSettings(change).then((s) => state.window?.showMessage(message(s)));
+    return false;
+  }
+
+  const timingMessage = (tenths) => (tenths
+    ? `Subtitles ${(Math.abs(tenths) / 10).toFixed(1)} s ${tenths > 0 ? 'later' : 'earlier'}` : 'Subtitles on time');
 
   const messageHandlers = {
     TOGGLE_SUBTITLES(_message, sendResponse) {
@@ -302,6 +319,12 @@
     },
     EXPORT_SRT: (_message, sendResponse) => exportSubtitles('srt', sendResponse),
     EXPORT_VTT: (_message, sendResponse) => exportSubtitles('vtt', sendResponse),
+    SHIFT_TIMING: ({ by }, sendResponse) => changeSetting(
+      (s) => ({ timingOffset: Math.max(-30, Math.min(30, (s.timingOffset || 0) + by)) }),  // the popup's range
+      (s) => timingMessage(s.timingOffset), sendResponse),
+    TOGGLE_TRANSLATION: (_message, sendResponse) => changeSetting(
+      (s) => ({ showEnglish: s.showEnglish === false }),
+      (s) => (s.showEnglish ? 'Translation shown' : 'Translation hidden'), sendResponse),
     UPDATE_GLASS(message, sendResponse) {
       if (state.window) {
         Object.assign(state.window.settings, {

@@ -114,6 +114,17 @@ def test_auth_errors_skip_to_the_next_strategy(monkeypatch):
     assert "sign-in" in err.lower()
 
 
+@pytest.mark.parametrize("url", [YT, "https://example.com/video"])
+def test_no_login_never_reads_the_browsers_cookies(monkeypatch, url):
+    monkeypatch.setattr(_state, "youtube_auth_method", "none")
+    monkeypatch.setattr(_ytdlp, "resolve_browser_cookies", lambda: "firefox")
+    monkeypatch.setattr(_stream, "get_stream_url", lambda url: None)
+    tools = Tools(monkeypatch, ytdlp=lambda cmd: (1, "ERROR: Sign in to confirm you're not a bot", False))
+    assert _download.download_full_audio(url)[0] is None
+    assert tools.ytdlp_calls() and not any("--cookies-from-browser" in c for c in tools.ytdlp_calls())
+    assert _ytdlp.build_auth_args(url) == []
+
+
 def test_other_errors_try_both_format_passes(monkeypatch, no_auth):
     tools = Tools(monkeypatch, ytdlp=lambda cmd: (1, "ERROR: something odd", False))
     path, err = _download.download_full_audio(YT)

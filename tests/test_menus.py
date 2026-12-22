@@ -765,7 +765,7 @@ def test_youtube_auth_menu_prefers_deno_and_avoids_chromium_on_windows(capsys):
 
     def arrow(prompt, options, default=0, **kw):
         asked.append((prompt, options, default))
-        return 2 if len(asked) == 1 else default
+        return 3 if len(asked) == 1 else default
 
     with (
         patch.object(yt_auth, "IS_WIN", True),
@@ -797,3 +797,19 @@ def test_youtube_auth_menu_prefers_deno_and_avoids_chromium_on_windows(capsys):
     ):
         yt_auth._use_cookies({"cookies_browser": "edge"})  # picked before: Enter must not change it
     assert asked[0][1][asked[0][2]][0].lower() == "edge"
+
+
+def test_youtube_auth_can_be_set_to_no_login(capsys):
+    from yume.menus import youtube_auth as yt_auth
+
+    cfg = {"youtube_auth_method": "cookies"}
+    with (
+        patch.object(yt_auth, "header"),
+        patch.object(yt_auth, "ask_arrow", side_effect=[2, 3]) as ask,
+        patch.object(yt_auth, "pause"),
+        patch("config.save_config") as save,
+    ):
+        yt_auth._menu_yt_auth(cfg)
+    assert cfg["youtube_auth_method"] == "none" and save.call_count == 1
+    assert ask.call_args_list[1].kwargs["default"] == 2  # the saved choice is the one marked
+    assert "never" in capsys.readouterr().out.lower()
