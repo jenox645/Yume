@@ -2,6 +2,7 @@
 
     python tests/gold/mt.py refs             human English and French subtitles of the clips
     python tests/gold/mt.py run qwen hy7 ... translates what Whisper heard, batch by batch as a job does (GPU)
+    python tests/gold/mt.py run online       the online service set up in Yume (about 170 requests, on the user's key)
     python tests/gold/mt.py score
     python tests/gold/mt.py sample           the lines for a blind reading
 
@@ -24,6 +25,7 @@ import urllib.request
 import gold
 from gold import DATA, MANIFEST, ROOT, _GpuLog, _ytdlp
 
+import _online  # noqa: E402
 import _romanize  # noqa: E402 (gold puts server/ on the path)
 import _translate  # noqa: E402
 
@@ -183,17 +185,44 @@ def translate_clip(clip, target, how, translator):
     return {"lines": lines, "out": out, "seconds": seconds, "fallbacks": fallbacks}
 
 
+class _Patient(_translate.Translator):
+    """Waits out a rate limit, as a job does."""
+
+    def translate_batch(self, *args):
+        for _ in range(20):
+            try:
+                return super().translate_batch(*args)
+            except _translate.TranslationError as e:
+                if e.notice != _online.NOTICES["limit"]:
+                    raise
+                time.sleep(e.wait)
+        raise SystemExit("[mt] still rate limited: run it again later, finished clips are kept")
+
+
+def _online_settings():
+    sys.path.insert(0, str(ROOT))
+    from config import load_config
+
+    c = load_config()
+    if not c["online_api_key"]:
+        raise SystemExit("[mt] no online service: Settings → Translation settings → Change backend → Online service")
+    return {"backend": "online", "url": c["online_url"], "model": c["online_model"], "api_key": c["online_api_key"]}
+
+
 def run(names):
     clips = [c for c in _clips() if c["kind"] == "song" or any(_ref_path(c, t).exists() for t in TARGETS)]
     for name in names:
-        gguf, how = PROFILES[name]
+        online = _online_settings() if name == "online" else None
+        if online:
+            name = "online-" + re.sub(r"[^\w.-]+", "_", online["model"])
+        gguf, how = (None, "yume") if online else PROFILES[name]
         out_dir = DATA / "mt" / name
         out_dir.mkdir(parents=True, exist_ok=True)
         # Named as in the config, unless the profile tests the JSON route on this model
-        model = "" if name == "hy7" else gguf.name
-        settings = {"host": "127.0.0.1", "port": PORT, "backend": "llamacpp", "model": model, "prompt": ""}
-        with _Server(gguf), _GpuLog() as gpu:
-            translator = _translate.Translator(lambda: settings)
+        model = "" if online or name == "hy7" else gguf.name
+        settings = online or {"host": "127.0.0.1", "port": PORT, "backend": "llamacpp", "model": model}
+        with contextlib.nullcontext() if online else _Server(gguf), _GpuLog() as gpu:
+            translator = (_Patient if online else _translate.Translator)(lambda settings=settings: settings)
             for clip in clips:
                 for target in TARGETS:
                     wanted = clip["kind"] == "song" or _ref_path(clip, target).exists()
@@ -280,6 +309,7 @@ def score():
     clips = _clips()
     usable = [c for c in clips if c["kind"] == "speech"]
     names = [n for n in PROFILES if (DATA / "mt" / n).exists()]
+    names += sorted(p.name for p in (DATA / "mt").glob("online-*"))
     for target in TARGETS:
         for lang in [*gold.QUERIES, None]:
             group = [c for c in usable if lang in (None, c["lang"])]

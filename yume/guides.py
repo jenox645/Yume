@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from yume.constants import LOGS_DIR, EXT_DIR
 from yume.hardware import detect_gpu, recommend_whisper_model
+from yume.network import translator_address
 from yume.ui import C, ask_arrow, bullet, header, info, pause, section
 
 
@@ -146,6 +147,8 @@ def _guide_quality(cfg: dict) -> None:
         f"       auto-detect costs accuracy, especially for songs.",
         f"{C.BOLD}Use a bigger translation model{C.RESET} if your VRAM allows (7B → 14B is a big\n"
         f"       jump). See the {C.BOLD}Pick the right models{C.RESET} guide.",
+        f"{C.BOLD}No room for a bigger one?{C.RESET} Settings → Translation settings → Change backend →\n"
+        f"       Online service. It needs your own key, and the subtitle text leaves this PC.",
         f"{C.BOLD}Tune the translation prompt{C.RESET} — Settings → Translation prompt has ready\n"
         f"       templates: keep anime honorifics, poetic song lyrics, formal, casual...",
         f'{C.BOLD}Report hallucinations{C.RESET} — phantom lines like "Thanks for watching":\n'
@@ -189,7 +192,7 @@ def _guide_troubleshoot(cfg: dict) -> None:
         f"Wrong port — popup → Server Settings → Whisper Port must be "
         f"{C.CYAN}{cfg['whisper_port']}{C.RESET}. (The extension never talks to the translation\n"
         f"    server directly — Whisper does; a red Translation dot means {C.CYAN}"
-        f"{cfg['translation_host']}:{cfg['translation_port']}{C.RESET} is down or misconfigured.)"
+        f"{translator_address(cfg)}{C.RESET} is down or misconfigured.)"
     )
 
     section("Port already in use at launch")

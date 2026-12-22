@@ -50,7 +50,6 @@ BACKEND_INFO = {
         "dh": "127.0.0.1",
         "dp": DEFAULT_TRANSLATION_PORT,
         "hp": HEALTH_PATH_OPENAI,
-        "ap": CHAT_PATH,
         "inst": (
             "pip install llama-cpp-python\n"
             '  GPU (CUDA):  CMAKE_ARGS="-DGGML_CUDA=on" pip install llama-cpp-python\n'
@@ -63,7 +62,6 @@ BACKEND_INFO = {
         "dh": "127.0.0.1",
         "dp": DEFAULT_OLLAMA_PORT,
         "hp": HEALTH_PATH_OLLAMA,
-        "ap": CHAT_PATH,
         "inst": "https://ollama.com -- or auto-install via Pocket Yume",
     },
     "lmstudio": {
@@ -72,7 +70,6 @@ BACKEND_INFO = {
         "dh": "127.0.0.1",
         "dp": 1234,
         "hp": HEALTH_PATH_OPENAI,
-        "ap": CHAT_PATH,
         "inst": "Download from: https://lmstudio.ai",
     },
     "textgenwebui": {
@@ -81,7 +78,6 @@ BACKEND_INFO = {
         "dh": "127.0.0.1",
         "dp": DEFAULT_TRANSLATION_PORT,
         "hp": HEALTH_PATH_OPENAI,
-        "ap": CHAT_PATH,
         "inst": "https://github.com/oobabooga/text-generation-webui",
     },
     "custom": {
@@ -90,14 +86,67 @@ BACKEND_INFO = {
         "dh": "127.0.0.1",
         "dp": DEFAULT_TRANSLATION_PORT,
         "hp": HEALTH_PATH_OPENAI,
-        "ap": CHAT_PATH,
         "inst": "Provide your own endpoint.",
     },
 }
 
 
+# Not in BACKEND_INFO: nothing on this PC to find, start or give a port
+ONLINE_BACKEND = {
+    "name": "Online service",
+    "desc": "Needs no GPU, but your own key, and may cost money. Subtitle text leaves this PC.",
+}
+
+# Services with an OpenAI-compatible API, checked against their documentation in December 2026.
+# The models are suggestions: small and quick ones, which subtitles need. Any other can be typed in.
+ONLINE_SERVICES = [
+    {
+        "name": "Google Gemini",
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model": "gemini-3.5-flash-lite",
+        "keys": "https://aistudio.google.com/apikey",
+    },
+    {
+        "name": "OpenAI",
+        "url": "https://api.openai.com/v1",
+        "model": "gpt-5.4-mini",
+        "keys": "https://platform.openai.com/api-keys",
+    },
+    {
+        "name": "OpenRouter",
+        "url": "https://openrouter.ai/api/v1",
+        "model": "google/gemini-3.5-flash",
+        "keys": "https://openrouter.ai/settings/keys",
+    },
+    {
+        "name": "DeepSeek",
+        "url": "https://api.deepseek.com",
+        "model": "deepseek-flash",
+        "keys": "https://platform.deepseek.com/api_keys",
+    },
+    {
+        "name": "Mistral",
+        "url": "https://api.mistral.ai/v1",
+        "model": "mistral-small-latest",
+        "keys": "https://console.mistral.ai/api-keys",
+    },
+    {
+        "name": "Claude",
+        "url": "https://api.anthropic.com/v1",
+        "model": "claude-haiku-5-5",
+        "keys": "https://platform.claude.com/keys/api-keys",
+    },
+]
+
+
+def is_online(cfg: dict) -> bool:
+    return cfg.get("translation_backend") == "online"
+
+
 def backend_info(name: str | None) -> dict:
     """A backend's entry; unknown names are treated as a custom OpenAI-compatible server."""
+    if name == "online":
+        return ONLINE_BACKEND
     return BACKEND_INFO.get(name or "llamacpp", BACKEND_INFO["custom"])
 
 

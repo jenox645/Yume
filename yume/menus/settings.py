@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from yume import whisper_cpp
-from yume.constants import BASE_DIR, backend_info
+from yume.constants import BASE_DIR, backend_info, is_online
 from yume.hardware import CUDA_ONLY_COMPUTE, detect_gpu, recommend_whisper_model
+from yume.network import translator_address
 from yume.ui import (
     C,
     ask_arrow,
@@ -73,8 +74,8 @@ def _show_settings(cfg: dict) -> None:
                 f"{C.MAGENTA}Translation{C.RESET}",
                 backend_info(cfg.get("translation_backend", "llamacpp")).get("name", "?"),
             ],
-            [f"{C.MAGENTA}TL Address{C.RESET}", f"{cfg['translation_host']}:{cfg['translation_port']}"],
-            [f"{C.MAGENTA}TL Model{C.RESET}", cfg.get("translation_model", "—")],
+            [f"{C.MAGENTA}TL Address{C.RESET}", translator_address(cfg)],
+            [f"{C.MAGENTA}TL Model{C.RESET}", cfg.get("online_model" if is_online(cfg) else "translation_model", "—")],
             ["", ""],
             [f"{C.YELLOW}YouTube Auth{C.RESET}", yt_auth],
             [f"{C.YELLOW}One-click start{C.RESET}", _one_click_label(cfg)],
@@ -220,6 +221,10 @@ def _set_addrs(cfg: dict) -> None:
         header("Server Addresses")
         info(f"Whisper:     {C.CYAN}{cfg['whisper_host']}:{cfg['whisper_port']}{C.RESET}")
         info(f"Translation: {C.CYAN}{cfg['translation_host']}:{cfg['translation_port']}{C.RESET}")
+        if is_online(cfg):
+            info(
+                f"{C.DIM}Not used now: {translator_address(cfg)} translates (Settings → Translation settings).{C.RESET}"
+            )
         ch = ask_arrow("Change:", [("Whisper address", None), ("Translation address", None), ("Back", None)], default=2)
         if ch == -1 or ch == 2:
             return

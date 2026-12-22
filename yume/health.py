@@ -7,9 +7,9 @@ import datetime
 import re
 import sys
 
-from yume.constants import SERVER_DIR, backend_info
+from yume.constants import SERVER_DIR, is_online
 from yume.hardware import detect_gpu, detect_ram_gb, disk_free_gb, recommend_whisper_model
-from yume.network import check_server, check_translation_server
+from yume.network import check_server, translator_address, translator_state
 from yume.ports import get_port_process, is_port_free
 from yume.ui import C, header, info, panel, success, table, warn
 from yume.utils import _try_import, find_gguf_models, find_tool
@@ -171,11 +171,11 @@ def _chk_whisper_srv(wp):
 
 
 def _chk_translation_srv(c, tp):
-    bk = c.get("translation_backend", "llamacpp")
-    bi = backend_info(bk)
-    key = c.get("translation_api_key", "")
-    ts = check_translation_server(c.get("translation_host", "127.0.0.1"), tp, bi, *([key] if key else []))
-    rows = [_port_row("Translation", tp, ts["up"], bk == "llamacpp")]
+    ts = translator_state(c)
+    if is_online(c):
+        detail = f"{translator_address(c)}, subtitle text is sent there"
+        return [("Online translator", ts["up"], detail if ts["up"] else f"{translator_address(c)}: {ts['error']}")]
+    rows = [_port_row("Translation", tp, ts["up"], c.get("translation_backend", "llamacpp") == "llamacpp")]
     if ts["up"]:
         busy = ts["data"].get("status") == "busy"
         rows.append(("Translation server responding", True, "busy (generating)" if busy else "OK"))
@@ -244,10 +244,10 @@ def _run_checks(cfg: dict) -> list:
     _romanization_tip(results)
 
     # The config rows go between vocal isolation and the servers
-    at = next(i for i, r in enumerate(results) if r[0].startswith("Translation port"))
+    at = next(i for i, r in enumerate(results) if r[0].startswith(("Translation port", "Online translator")))
     results[at:at] = [
         ("Config loadable", bool(c), "OK" if c else "corrupted"),
-        ("Ports different", wp != tp, f"whisper:{wp} translation:{tp}"),
+        *([] if is_online(c) else [("Ports different", wp != tp, f"whisper:{wp} translation:{tp}")]),
     ]
     results.append(_chk_server_script())
     if cfg.get("translation_backend") == "llamacpp":

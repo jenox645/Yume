@@ -14,7 +14,18 @@ import urllib.request
 from pathlib import Path
 
 from config import DEFAULT_OLLAMA_PORT, DEFAULT_TRANSLATION_PORT, DEFAULT_WHISPER_PORT
-from yume.constants import VERSION, BASE_DIR, GGUF_DIR, KiB, MiB, GiB, HEALTH_PATH_OPENAI, HEALTH_PATH_OLLAMA
+from yume.constants import (
+    VERSION,
+    BASE_DIR,
+    GGUF_DIR,
+    KiB,
+    MiB,
+    GiB,
+    HEALTH_PATH_OPENAI,
+    HEALTH_PATH_OLLAMA,
+    backend_info,
+    is_online,
+)
 from yume.ui import C, error, info
 
 _log = logging.getLogger("pocket_yume")
@@ -212,6 +223,31 @@ def check_translation_server(host: str, port: int, backend_info: dict | None = N
         return {"up": False, "data": {}}
 
 
+def translator_address(cfg: dict) -> str:
+    """Where the configured translator answers: host:port here, or the online service's host."""
+    if is_online(cfg):
+        from yume.online import client
+
+        return client().host_of(cfg.get("online_url", "")) or "no usable address"
+    return f"{cfg.get('translation_host', '127.0.0.1')}:{cfg.get('translation_port', DEFAULT_TRANSLATION_PORT)}"
+
+
+def translator_state(cfg: dict) -> dict:
+    """Is the configured translator up, local or online? {"up", "data"}, and "error" for an online one."""
+    if is_online(cfg):
+        from yume.online import client
+
+        st = client().check(cfg.get("online_url", ""), cfg.get("online_api_key", ""))
+        return {"up": st["up"], "data": {}, "error": st["error"]}
+    key = cfg.get("translation_api_key", "")
+    return check_translation_server(
+        cfg.get("translation_host", "127.0.0.1"),
+        cfg.get("translation_port", DEFAULT_TRANSLATION_PORT),
+        backend_info(cfg.get("translation_backend")),
+        *([key] if key else []),
+    )
+
+
 def check_ollama_models(host: str = "127.0.0.1", port: int = DEFAULT_OLLAMA_PORT) -> list[str]:
     try:
         url = f"http://{host}:{port}{HEALTH_PATH_OLLAMA}"  # noqa: S5332 — local Ollama server
@@ -364,6 +400,9 @@ def discover_servers(cfg: dict, backend_info: dict) -> dict:
 
     ws = check_server(cfg.get("whisper_host", "127.0.0.1"), cfg.get("whisper_port", DEFAULT_WHISPER_PORT), "/health")
     results["whisper"] = ws["up"]
+
+    if is_online(cfg):
+        return {**results, "translation": translator_state(cfg)["up"]}
 
     bk = cfg.get("translation_backend", "llamacpp")
     bi = backend_info.get(bk, backend_info.get("custom", {"hp": HEALTH_PATH_OPENAI}))

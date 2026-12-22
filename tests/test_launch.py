@@ -251,7 +251,7 @@ def runtime(choices, yns=(), procs=None, tmp=None):
         st.enter_context(patch.object(rt, "ask_arrow", lambda *a, **k: next(choices)))
         st.enter_context(patch.object(rt, "ask_yn", lambda *a, **k: next(yns)))
         st.enter_context(patch.object(rt, "check_server", lambda *a: {"up": True}))
-        st.enter_context(patch.object(rt, "check_translation_server", lambda *a: {"up": False}))
+        st.enter_context(patch.object(rt, "translator_state", lambda *a: {"up": False}))
         st.enter_context(patch.object(rt, "LOGS_DIR", tmp or Path("does-not-exist")))
         for name in ("clear", "pause", "section"):
             st.enter_context(patch.object(rt, name, lambda *a, **k: None))
@@ -338,7 +338,7 @@ def test_runtime_menu_shows_next_steps_and_defaults_away_from_stop(capsys):
         patch.object(rt, "ask_arrow", lambda _p, opts, default=0, **k: defaults.append(default) or len(opts) - 1),
         patch.object(rt, "ask_yn", lambda *a, **k: True),
         patch.object(rt, "check_server", lambda *a: {"up": True}),
-        patch.object(rt, "check_translation_server", lambda *a: {"up": True}),
+        patch.object(rt, "translator_state", lambda *a: {"up": True}),
         patch.object(rt, "clear", lambda: None),
     ):
         rt.runtime_menu(cfg, FakeProcs([("Whisper", None)]), "llamacpp")

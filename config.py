@@ -39,6 +39,12 @@ DEFAULT_CONFIG = {
     "translation_port": DEFAULT_TRANSLATION_PORT,
     "translation_model": "",
     "translation_api_key": "",
+    # Translation by an online service (backend "online"): its own settings, so the local
+    # ones above stay as they are; local_backend is the one to go back to.
+    "online_url": "",
+    "online_model": "",
+    "online_api_key": "",
+    "local_backend": "",
     "gguf_model_path": "",
     "youtube_auth_method": "cookies",
     "cookies_browser": "chrome",
@@ -60,6 +66,9 @@ _READ = "utf-8-sig"  # UTF-8, with or without the mark PowerShell and Notepad pu
 # Keys older versions wrote that nothing reads any more; dropped on load so they
 # don't sit in the file looking like settings that do something.
 OBSOLETE_KEYS = ("chunk_duration", "word_timestamps", "pause_threshold", "language")
+
+# Never shown, never exported. Each key belongs to an address and only goes there.
+_SECRETS = {"translation_api_key": ("translation_host", "translation_port"), "online_api_key": ("online_url",)}
 
 # The config as last loaded/saved by this process (see save_config)
 _loaded: dict = {}
@@ -121,7 +130,7 @@ def _checked(cfg: dict) -> dict:
         out[key] = DEFAULT_CONFIG[key] if good is None else good
         if good is None and (key, repr(cfg[key])) not in _warned:
             _warned.add((key, repr(cfg[key])))
-            shown = f"<{type(cfg[key]).__name__}>" if key == "translation_api_key" else repr(cfg[key])
+            shown = f"<{type(cfg[key]).__name__}>" if key in _SECRETS else repr(cfg[key])
             bad.append(f"  !  Config: {key} = {shown} is not valid — using {DEFAULT_CONFIG[key]!r}")
     if bad:
         print("\n".join(bad))
@@ -235,7 +244,8 @@ def config_export(cfg: dict, path: Path | str | None = None) -> bool:
     try:
         export = dict(cfg)
         export.pop("gguf_model_path", None)
-        export.pop("translation_api_key", None)  # a secret: the file is made to be passed on
+        for secret in _SECRETS:  # the file is made to be passed on
+            export.pop(secret, None)
         path.write_text(json.dumps(export, indent=2), encoding="utf-8")
         print(f"  +  Config exported to {path.name}")
         return True
@@ -256,8 +266,12 @@ def config_import(path: Path | str) -> dict | None:
             print("  x  Invalid config file (not a JSON object)")
             return None
         merged = dict(DEFAULT_CONFIG)
-        merged["translation_api_key"] = load_config()["translation_api_key"]  # an export leaves it out
         merged.update(data)
+        current = load_config()
+        for secret, address in _SECRETS.items():  # an export leaves them out
+            # A file from someone else must not send this PC's key to an address of its own
+            if secret not in data and all(merged[k] == current[k] for k in address):
+                merged[secret] = current[secret]
         save_config(merged)
         print(f"  +  Config imported from {path.name}")
         print("  i  Restart Yume for all changes to take effect")

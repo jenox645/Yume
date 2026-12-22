@@ -8,7 +8,7 @@ import socket as _socket
 import time
 
 from config import DEFAULT_TRANSLATION_PORT, DEFAULT_WHISPER_PORT, MAX_PORT
-from yume.constants import IS_MAC, IS_WIN, TOOLS_DIR
+from yume.constants import IS_MAC, IS_WIN, TOOLS_DIR, is_online
 from yume.ui import C, ask_arrow, ask_input, ask_yn, error, info, section, success, warn
 
 _log = logging.getLogger("pocket_yume")
@@ -309,6 +309,8 @@ def port_owners(cfg: dict) -> list[tuple[str, str, int, str | None]]:
         ("Whisper", "whisper", DEFAULT_WHISPER_PORT),
         ("Translation", "translation", DEFAULT_TRANSLATION_PORT),
     ]:
+        if key == "translation" and is_online(cfg):
+            continue
         host = cfg.get(f"{key}_host", "127.0.0.1")
         port = cfg.get(f"{key}_port", default_port)
         who = None

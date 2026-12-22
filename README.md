@@ -9,7 +9,7 @@
 
 </div>
 
-Yume listens to the video you are watching, writes down what is said, translates it and shows it on the video. It all happens on your PC, with no cloud service and no account. It was made for songs and talks in **Japanese, Chinese, Korean, Russian and Arabic**, and you can see the original, how it is read, and the translation together.
+Yume listens to the video you are watching, writes down what is said, translates it and shows it on the video. It all happens on your PC, with no cloud service and no account needed. It was made for songs and talks in **Japanese, Chinese, Korean, Russian and Arabic**, and you can see the original, how it is read, and the translation together.
 
 <a href="https://github.com/jenox645/Yume/releases/download/v0.2.0/Yume-demo.mp4"><img src="docs/images/demo.webp" alt="Demo: turning Yume on for a song, subtitles appearing, then changing the subtitle style" width="100%"></a>
 
@@ -121,6 +121,8 @@ Each model keeps its own saved transcripts, so a video is heard again after a sw
 
 On a GPU both models share its memory, so check that the pair fits. The comparisons are in [tests/gold/RESULTS.md](tests/gold/RESULTS.md). They rest partly on one person's blind reading, and French on only 4 clips.
 
+**No room for a translator?** An online service can do the translation instead (Gemini, OpenAI, OpenRouter, DeepSeek, Mistral, Claude, or another one with an OpenAI-compatible API). It is off by default. Turn it on under **Settings**, **Translation settings**, **Change backend**, **Online service**. You need your own API key, the service may charge you, and the subtitle text and the video's title are sent to it. We have not measured its translations against the local models.
+
 ## What you need
 
 | | Minimum | Better |
@@ -141,7 +143,7 @@ NVIDIA is the best supported. AMD cards run both Whisper and the translator on t
 
 ## Your data
 
-Everything runs on your machine. The server listens only on your own computer and needs a private token, and only the Yume extension can talk to it. To download audio, Yume connects to the video's site. If YouTube refuses a download, it can read your browser's YouTube cookies, without changing them. The details are in [docs/SECURITY.md](docs/SECURITY.md).
+Everything runs on your machine, unless you turn on online translation: then the subtitle text and the video's title go to the service you chose. The server listens only on your own computer and needs a private token, and only the Yume extension can talk to it. To download audio, Yume connects to the video's site. If YouTube refuses a download, it can read your browser's YouTube cookies, without changing them. The details are in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## If something goes wrong
 

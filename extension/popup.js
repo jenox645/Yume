@@ -145,6 +145,7 @@ const BACKEND_NAMES = {
   lmstudio: 'LM Studio',
   textgenwebui: 'text-generation-webui',
   custom: 'Custom (OpenAI-compatible)',
+  online: 'Online service',
 };
 
 const NO_LINES_WARNING = 'All subtitle lines are off. Turn one on below to see something.';
@@ -589,13 +590,14 @@ async function checkServers() {
   document.getElementById('serviceStart').style.display = svc.ok && !st && !starting ? '' : 'none';
   document.getElementById('serviceStop').style.display = svc.ok && svc.managed && svc.state !== 'stopped' ? '' : 'none';
   const hint = document.getElementById('serverHint');
-  hint.textContent = statusHint(h.data, !st || translation.state !== 'connected', svc, starting);
+  hint.textContent = statusHint(h.data, !st || translation.state !== 'connected', svc, starting, translation.hint);
   hint.style.display = hint.textContent ? '' : 'none';
 }
 
 // The line under the lights: what to fix first, else what the server wants known
-function statusHint(health, down, svc, starting) {
+function statusHint(health, down, svc, starting, translatorHint) {
   if (health?.outdated === true) return 'Yume was updated while running. Press Stop Yume, then turn subtitles on.';
+  if (down && translatorHint) return translatorHint;
   return down ? serverHint(health?.status, svc, starting) : health?.notice || '';
 }
 
@@ -621,6 +623,10 @@ function whisperView(health) {
 
 function translationView(t, whisperUp) {
   if (!whisperUp) return { state: 'disconnected', text: 'via Whisper server (offline)' };
+  if (t?.backend === 'online') {
+    const text = `${t.address} · ${t.models?.[0] || 'no model'} — ${t.up ? 'subtitle text is sent there' : 'not working'}`;
+    return { state: t.up ? 'connected' : 'disconnected', text, hint: t.notice };
+  }
   return {
     state: t?.up ? 'connected' : 'disconnected',
     text: t?.address ? `${backendLabel(t.backend)} · ${t.address}${t.up ? '' : ' — not reachable'}` : 'unknown',

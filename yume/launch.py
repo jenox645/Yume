@@ -14,9 +14,15 @@ import sys
 from pathlib import Path
 
 from yume import servers
-from yume.constants import GGUF_DIR, LOGS_DIR, IS_WIN, BACKEND_INFO, DEFAULT_OLLAMA_MODEL, backend_info
+from yume.constants import GGUF_DIR, LOGS_DIR, IS_WIN, BACKEND_INFO, DEFAULT_OLLAMA_MODEL, backend_info, is_online
 from yume.hardware import detect_gpu
-from yume.network import check_ollama_models, check_translation_server, discover_servers, reset_api_token
+from yume.network import (
+    check_ollama_models,
+    check_translation_server,
+    discover_servers,
+    reset_api_token,
+    translator_address,
+)
 from yume.ports import ensure_port_free, find_free_port, is_port_free, kill_port_process
 from yume.resource_check import check_resources
 from yume.runtime_menu import runtime_menu
@@ -100,7 +106,7 @@ def _prepare_ports(cfg: dict, existing: dict) -> bool:
 
     wport = cfg.get("whisper_port", DEFAULT_WHISPER_PORT)
     tport = cfg.get("translation_port", DEFAULT_TRANSLATION_PORT)
-    if wport == tport:
+    if wport == tport and not is_online(cfg):
         error("Whisper and translation ports are the same!")
         tport = find_free_port(wport + 1, exclude={wport})
         if not tport:
@@ -143,8 +149,10 @@ def _start_translation(cfg: dict, procs: servers.Processes, env: dict) -> bool:
         return _start_llamacpp(cfg, procs, backend_info(bk), env)
     if bk == "ollama":
         return _start_ollama(cfg, procs, env)
-    name = BACKEND_INFO.get(bk, {}).get("name", bk)
-    info(f"{name} -- make sure it's running at {cfg['translation_host']}:{cfg['translation_port']}")
+    if is_online(cfg):
+        info(f"Translated online: subtitle text and video titles are sent to {translator_address(cfg)}")
+        return True
+    info(f"{backend_info(bk)['name']} -- make sure it's running at {translator_address(cfg)}")
     return True
 
 

@@ -19,6 +19,7 @@ from flask import Flask, jsonify, request
 
 import _export
 import _model
+import _online
 import _separate
 import _settings
 import _state
@@ -159,13 +160,19 @@ def health():
                 "device": _state.device,
                 "compute_type": _state.compute_type,
                 "translation_backend": _state.translation_backend,
-                "translation_address": f"{_state.translation_host}:{_state.translation_port}",
+                "translation_address": _translation_address(),
             }
         )
 
     if status == "error":
         return jsonify(base), 500
     return jsonify(base), (200 if is_ready else 503)
+
+
+def _translation_address():
+    if _state.translation_backend == "online":
+        return _online.host_of(_state.online_url) or "no usable address"
+    return f"{_state.translation_host}:{_state.translation_port}"
 
 
 @app.route("/stats", methods=["GET"])
@@ -281,6 +288,18 @@ def _swap_model(new_model):
 def list_translation_models():
     """Query the translation backend for available models."""
     _settings.reload_config()
+    if _state.translation_backend == "online":  # its list can hold hundreds of names: only the chosen one
+        chosen = _state.online_model
+        host = _translation_address()
+        return jsonify(
+            {
+                "backend": "online",
+                "translation_url": host,
+                "models": [{"id": chosen, "name": chosen}] if chosen else [],
+                "local_ggufs": [],
+                "note": f"Subtitle text and video titles are sent to {host}.",
+            }
+        )
     url = f"http://{_state.translation_host}:{_state.translation_port}"  # noqa: S5332 — local LLM backend
     models = []
 

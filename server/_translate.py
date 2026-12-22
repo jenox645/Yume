@@ -15,9 +15,11 @@ import difflib
 import json
 import re
 import threading
+import time
 import urllib.error
 import urllib.request
 
+import _online
 from _romanize import _latin_only
 
 LANG_NAMES = {
@@ -65,7 +67,13 @@ _BUSY = ("HTTP 429", "HTTP 503")
 
 
 class TranslationError(Exception):
-    pass
+    """`wait`: seconds until the translator is worth asking again, when it is away or refuses
+    everything (the lines are not at fault). `notice`: what the viewer is told meanwhile."""
+
+    def __init__(self, message, wait=None, notice=""):
+        super().__init__(message)
+        self.wait = wait
+        self.notice = notice
 
 
 def src_name(lang):
@@ -353,9 +361,11 @@ class Translator:
     """One instance per server; the LLM worker is its only caller."""
 
     def __init__(self, settings):
-        # settings: callable returning dict(host, port, backend, model, api_key, prompt, roma_prompt)
+        # settings: callable returning dict(host, port, backend, model, api_key, prompt, roma_prompt, url)
         self._settings = settings
-        self._mode = {}  # endpoint -> "json_schema" | "json_object" | "plain"
+        self._online = _online.Online()
+        self._online_health = (None, 0.0, {})  # (what was asked, when, the answer)
+        self._mode = {}  # endpoint (and online model) -> "json_schema" | "json_object" | "plain"
         self._no_thinking = set()  # endpoints that rejected chat_template_kwargs
         self._lock = threading.Lock()
 
@@ -363,6 +373,8 @@ class Translator:
 
     def _cfg(self):
         s = self._settings()
+        if s.get("backend") == "online":
+            return s, s.get("url", "")
         return s, f"http://{s['host']}:{s['port']}"  # noqa: S5332 — local LLM backend
 
     def _send_chat(self, base, body, api_key):
@@ -389,6 +401,13 @@ class Translator:
     def _chat(self, messages, max_tokens, response_format=None, temperature=0.1, sampling=None):
         s, base = self._cfg()
         api_key = s.get("api_key", "")
+        if s.get("backend") == "online":
+            try:
+                return self._online.chat(
+                    base, api_key, s.get("model", ""), messages, max_tokens, response_format, temperature
+                )
+            except _online.OnlineError as e:
+                raise TranslationError(str(e), e.wait, e.notice) from None
         body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "stream": False}
         body.update(sampling or {})
         with self._lock:
@@ -407,8 +426,22 @@ class Translator:
         except (KeyError, IndexError, TypeError) as e:
             raise TranslationError(f"unexpected response: {scrub_secret(str(data), api_key)[:200]}") from e
 
+    def _check_online(self, s, url):
+        """The popup asks every 12 s: the service is asked at most twice a minute."""
+        asked = (url, s.get("api_key", ""), s.get("model", ""))
+        before, when, answer = self._online_health
+        if before != asked or time.monotonic() - when > 30:
+            st = _online.check(url, s.get("api_key", ""))
+            answer = {"up": st["up"], "models": [s.get("model", "")]}
+            if not st["up"]:
+                answer.update(error=st["error"], notice=_online.NOTICES.get(st["kind"], ""))
+            self._online_health = (asked, time.monotonic(), answer)
+        return {**answer, "backend": "online", "address": _online.host_of(url) or "no usable address"}
+
     def health(self):
         s, base = self._cfg()
+        if s.get("backend") == "online":
+            return self._check_online(s, base)
         api_key = s.get("api_key", "")
         path = "/api/tags" if s.get("backend") == "ollama" else "/v1/models"
         req = urllib.request.Request(f"{base}{path}", headers=auth_headers(api_key))
@@ -438,7 +471,10 @@ class Translator:
     def _structured(self, system, user, key, n, max_tokens):
         """Return n items (None = missing). Picks the best output format the
         backend accepts and remembers it per endpoint."""
-        _, base = self._cfg()
+        s, base = self._cfg()
+        online = s.get("backend") == "online"
+        if online:
+            base = (base, s.get("model"))
         order = ["json_schema", "json_object", "plain"]
         with self._lock:
             known = self._mode.get(base)
@@ -459,7 +495,10 @@ class Translator:
             except TranslationError as e:
                 last_err = e
                 # Unreachable server: no point trying other formats
-                if "unreachable" in str(e):
+                if e.wait or "unreachable" in str(e):
+                    raise
+                # Each try online is paid for: only a refused request (4xx) is asked for differently
+                if online and not str(e).startswith("HTTP 4"):
                     raise
                 # Nor when it is only busy (rate limit, model still loading): the format is not at fault
                 if str(e).startswith(_BUSY):
@@ -541,6 +580,8 @@ class Translator:
 
     def _dedicated(self):
         s = self._settings()
+        if s.get("backend") == "online":  # the sampling those models want is llama.cpp's
+            return False
         return bool(_DEDICATED_RE.search(s.get("model") or "")) and not (s.get("prompt") or "").strip()
 
     def _line_by_line(self, texts, src_lang, tgt, title, context):
@@ -588,7 +629,9 @@ class Translator:
     def _retried(self, text, reading, src_lang, tgt):
         try:
             retry = self._single(text, src_lang, tgt)
-        except TranslationError:
+        except TranslationError as e:
+            if e.wait:  # an online rate limit: the batch waits, the line is not given up
+                raise
             return ""
         return "" if _is_reading(retry, reading, text) else retry
 

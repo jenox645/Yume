@@ -60,7 +60,7 @@ class Check:
             "disk_free_gb": MagicMock(return_value=100.0),
             "find_tool": lambda t: f"/tools/{t}" if t in self.tools else None,
             "check_server": lambda host, port, path: {"up": bool(self.whisper), "data": dict(self.whisper)},
-            "check_translation_server": lambda h, p, bi: {"up": self.translation_up, "data": {}},
+            "translator_state": lambda cfg: {"up": self.translation_up, "data": {}},
             "is_port_free": lambda port: port in self.free_ports,
             "get_port_process": MagicMock(return_value=self.port_owner),
             "find_gguf_models": MagicMock(return_value=self.ggufs),

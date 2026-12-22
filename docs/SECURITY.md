@@ -2,7 +2,8 @@
 
 ## How Yume protects your data
 
-Yume runs entirely on your machine — no cloud APIs, no telemetry, no analytics. The only
+Yume runs entirely on your machine — no telemetry, no analytics, and no cloud API unless you
+set one up yourself (see [Online translation](#online-translation)). Otherwise the only
 network traffic is downloading the audio of the videos you watch (and, during setup, the
 tools and models you choose to install).
 
@@ -18,6 +19,17 @@ tools and models you choose to install).
 - Python dependencies pinned to exact versions (`==`), except `yt-dlp` (must track YouTube) and `llama-cpp-python` (wheel availability)
 - Browser cookies accessed read-only, when a site refuses a download without them (never modified or stored); Settings → YouTube auth → No login turns that off
 - The one-click start helper (native messaging host) is registered per user, callable only by the Yume extension's ID, and only starts/stops Yume's own servers; `autostart off` removes it
+
+## Online translation
+
+Off by default. Settings → Translation settings → Change backend → Online service lets a
+service you choose do the translation, with your own API key.
+
+- **Sent to that service:** the subtitle text, its romanization, and the video's title.
+  **Not sent:** the audio, the video, its address, your cookies. What the service does with the text is up to its own terms.
+- The terminal asks before it is turned on, and the popup names the service while it is on.
+- The key goes over `https` only, to the one address it was entered for: redirects are not followed, and choosing another service asks for another key.
+- The key is stored in `config/yume_config.json` as plain text, like your other settings: any program that runs as your user can read it. It is left out of exported settings, logs and error messages, and a settings file you import cannot send it to an address of its own. The extension never sees it.
 
 ## Threat model
 

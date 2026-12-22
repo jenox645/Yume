@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import os
 import re
 import shutil
@@ -314,6 +315,17 @@ def ask_input(prompt: str, default: str = "") -> str:
     except EOFError:
         print()
         return default
+
+
+def ask_secret(prompt: str) -> str:
+    """Like ask_input, but what is typed does not show (nor stay in the terminal's history)."""
+    if not sys.stdin.isatty():
+        return ask_input(prompt)
+    try:
+        return getpass.getpass(f"  {C.GOLD}?{C.RESET}  {prompt}: ").strip()
+    except EOFError:
+        print()
+        return ""
 
 
 def _show_choices(prompt: str, options: list, default: int) -> None:

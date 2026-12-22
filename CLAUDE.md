@@ -9,8 +9,8 @@ Yume is a browser extension + local server system for AI-powered video subtitles
 **Components:**
 - **Browser extension** (`extension/`) — one MV3 manifest for Chrome/Edge/Brave and Firefox 121+, no build step. A thin client: creates a job on the server and polls it.
 - **Yume server** (`server/faster_whisper_server.py` + `server/_*.py`) — Flask on port 5001. Runs the whole pipeline (jobs, Whisper, translation, romanization, SQLite cache, blacklist).
-- **Translation LLM** — llama.cpp (port 5000) / Ollama / LM Studio / any OpenAI-compatible API. Only the server talks to it.
-- **CLI** (`pocket_yume.py`) — thin entry point (Python version check, then `yume.cli.main`); all logic lives in the `yume/` package (cli, constants, benchmark, guides, hardware, health, installers, launch, llama_python, llama_server, menus, native_host, network, po_token, ports, resource_check, runtime_menu, servers, service, setup, status, ui, utils, vocals).
+- **Translation LLM** — llama.cpp (port 5000) / Ollama / LM Studio / any OpenAI-compatible API, or an online service (off by default). Only the server talks to it.
+- **CLI** (`pocket_yume.py`) — thin entry point (Python version check, then `yume.cli.main`); all logic lives in the `yume/` package (cli, constants, benchmark, guides, hardware, health, installers, launch, llama_python, llama_server, menus, native_host, network, online, po_token, ports, resource_check, runtime_menu, servers, service, setup, status, ui, utils, vocals).
 
 ## Code Review Policy
 
@@ -103,6 +103,7 @@ User config lives at `config/yume_config.json` (auto-created). Key defaults:
 - Always escape dynamic content with `_escapeHtml()` before `innerHTML` (it escapes quotes); use `textContent` for subtitle text
 - Per-session random 32-byte API token required on all server endpoints except `/health`; CORS only for extension origins
 - Sanitize URLs before passing to subprocess; validate `Host` header to prevent DNS rebinding
+- Online translation: the key and the subtitle text go out only through `server/_online.py` (https only, no redirects), after the user turned it on; never log or return the key
 - New server paths must be added to `_ALLOWED_PATH` in `background.js` to be reachable from the extension
 
 **Subprocess safety:**
@@ -145,7 +146,7 @@ User config lives at `config/yume_config.json` (auto-created). Key defaults:
 | `yume/vocals.py` | Vocal isolation from the CLI: status, install (PyTorch CUDA build matched to the driver + demucs), on/off |
 | `yume/native_host.py` | Native messaging host `com.pocketyume.yume` (status/start/stop) + registration; allowed extension ID must match the manifest `key` |
 | `yume/setup.py` | Setup wizard, extension guide, uninstall |
-| `yume/menus/` | Interactive menus, split by area: `server.py` (`stats` command), `blacklist.py` (`blacklist` command, subtitle filter), `whisper_model.py` (`model` command, hot swap), `hf_browser.py`, `tools.py` (installers, translation engine, Python dependencies), `translation.py` (backend, address, model, test sentence), `youtube_auth.py`, `one_click.py`, `prompts.py` (translation and romanization prompts), `settings.py` |
+| `yume/menus/` | Interactive menus, split by area: `server.py` (`stats` command), `blacklist.py` (`blacklist` command, subtitle filter), `whisper_model.py` (`model` command, hot swap), `hf_browser.py`, `tools.py` (installers, translation engine, Python dependencies), `translation.py` (backend, address, model, test sentence), `online.py` (online service: setup, key, model, off), `youtube_auth.py`, `one_click.py`, `prompts.py` (translation and romanization prompts), `settings.py` |
 | `yume/guides.py` | Help & Guides menu: in-CLI cookbook of task-oriented recipes |
 | `yume/health.py` | Health check (incl. end-to-end translation) |
 | `yume/fonts.py` | Subtitle font detection |
@@ -173,6 +174,7 @@ User config lives at `config/yume_config.json` (auto-created). Key defaults:
 | `server/_whispercpp.py` | whisper.cpp on Vulkan as a child process, with the two methods of faster-whisper's model; `server/whisper_cpp.json` pins the build and models |
 | `server/_separate.py` | Optional vocal isolation (Demucs htdemucs, CUDA only); falls back to the mix |
 | `server/_translate.py` | LLM client with structured output |
+| `server/_online.py` | Online translation services (https, the user's key): address check, parameters each one accepts, what its errors mean; `yume/online.py` loads it for the CLI |
 | `server/_store.py` | SQLite cache |
 | `server/_download.py` | Full-audio download: yt-dlp strategies, ffmpeg fallbacks, custom stream URLs |
 | `server/_stream.py` | Stream URL (cached) and single segments cut from the stream |

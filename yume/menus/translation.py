@@ -6,9 +6,21 @@ import json
 import urllib.error
 import urllib.request
 
-from yume.constants import BACKEND_INFO, DEFAULT_OLLAMA_MODEL, GGUF_DIR, GiB, backend_info, use_backend
+from yume.constants import (
+    BACKEND_INFO,
+    CHAT_PATH,
+    DEFAULT_OLLAMA_MODEL,
+    GGUF_DIR,
+    GiB,
+    ONLINE_BACKEND,
+    backend_info,
+    is_online,
+    use_backend,
+)
 from yume.menus.hf_browser import browse_hf
-from yume.network import check_ollama_models, check_translation_server
+from yume.menus.online import go_local, menu_online, redact_api_key
+from yume.network import check_ollama_models, translator_address, translator_state
+from yume.online import client
 from yume.ports import find_free_port, get_port_process, is_port_free
 from yume.ui import C, ask_arrow, ask_input, ask_yn, bullet, error, header, info, pause, success, warn
 from yume.utils import find_gguf_models
@@ -30,14 +42,6 @@ def _show_install_steps(cur: str, bi: dict) -> None:
         if ask_yn("Auto-install Ollama now?"):
             install_ollama()
     pause()
-
-
-def redact_api_key(key: str | None) -> str:
-    """Show only the last 4 characters of an API key (never the full key)."""
-    k = (key or "").strip()
-    if not k:
-        return ""
-    return "****" if len(k) <= 4 else f"****{k[-4:]}"
 
 
 def _menu_api_key(cfg: dict) -> None:
@@ -75,6 +79,10 @@ def _menu_backend(cfg: dict) -> None:
     from config import DEFAULT_TRANSLATION_PORT
 
     while True:
+        if is_online(cfg):
+            menu_online(cfg)
+            if is_online(cfg):
+                return
         header("Translation Backend")
         cur = cfg.get("translation_backend", "llamacpp")
         bi = backend_info(cur)
@@ -86,18 +94,13 @@ def _menu_backend(cfg: dict) -> None:
             f"{cfg.get('translation_port', DEFAULT_TRANSLATION_PORT)}{C.RESET}"
         )
         info(f"API key: {C.CYAN + masked + C.RESET if masked else C.DIM + 'not set' + C.RESET}")
-        st = check_translation_server(
-            cfg.get("translation_host", "127.0.0.1"),
-            cfg.get("translation_port", DEFAULT_TRANSLATION_PORT),
-            bi,
-            *([key] if key else []),
-        )
+        st = translator_state(cfg)
         (success if st["up"] else warn)(f"Status: {'RUNNING' if st['up'] else 'Not running'}")
 
         ch = ask_arrow(
             "Options:",
             [
-                ("Change backend", "Switch between llama.cpp/Ollama/LM Studio/WebUI/Custom"),
+                ("Change backend", "llama.cpp, Ollama, LM Studio, WebUI, Custom, or an online service"),
                 ("Change address", f"Currently {cfg.get('translation_host')}:{cfg.get('translation_port')}"),
                 ("API key", f"Currently {masked}" if masked else "Optional Bearer token (--api-key)"),
                 ("Install instructions", f"How to set up {bi.get('name', cur)}"),
@@ -125,13 +128,17 @@ def _select_backend(cfg: dict) -> None:
 
     header("Select Backend")
     keys = list(BACKEND_INFO.keys())
-    opts = [(BACKEND_INFO[k]["name"], BACKEND_INFO[k]["desc"]) for k in keys] + [("Back", None)]
+    opts = [(BACKEND_INFO[k]["name"], BACKEND_INFO[k]["desc"]) for k in keys]
+    opts += [(ONLINE_BACKEND["name"], ONLINE_BACKEND["desc"]), ("Back", None)]
     cur = cfg.get("translation_backend", "llamacpp")
     di = keys.index(cur) if cur in keys else 0
     ch = ask_arrow("Choose:", opts, default=di)
-    if ch == -1 or ch == len(keys):
+    if ch == len(keys):
+        menu_online(cfg)
         return
-    bi = use_backend(cfg, keys[ch])
+    if not 0 <= ch < len(keys):
+        return
+    bi = go_local(cfg, keys[ch])
     save_config(cfg)
     success(f"Backend: {bi['name']}  ({bi['dh']}:{bi['dp']})")
     print(f"\n  {C.BOLD}Installation:{C.RESET}")
@@ -214,7 +221,7 @@ def _show_model_status(cfg: dict, ggufs: list) -> None:
     bk = cfg.get("translation_backend", "llamacpp")
     mdl = cfg.get("translation_model", "")
     gp = cfg.get("gguf_model_path", "")
-    info(f"Backend: {C.BOLD}{BACKEND_INFO.get(bk, {}).get('name', bk)}{C.RESET}")
+    info(f"Backend: {C.BOLD}{backend_info(bk)['name']}{C.RESET}")
     if mdl:
         info(f"Model:   {C.BOLD}{mdl}{C.RESET}")
     if gp:
@@ -301,13 +308,17 @@ def _post_test_chat(url: str, body: dict, headers: dict) -> dict:
         return json.loads(resp.read())
 
 
+def _test_messages(text: str) -> list[dict]:
+    return [
+        {"role": "system", "content": "You are a translation system. Output ONLY the English translation."},
+        {"role": "user", "content": text},
+    ]
+
+
 def _ask_llm(url: str, model: str, text: str, api_key: str = "", backend: str = "") -> str:
     """One test sentence to the backend: the reply's text ("" when it has none)."""
     body: dict = {
-        "messages": [
-            {"role": "system", "content": "You are a translation system. Output ONLY the English translation."},
-            {"role": "user", "content": text},
-        ],
+        "messages": _test_messages(text),
         "max_tokens": 200,
         "temperature": 0.1,
         "stream": False,
@@ -340,17 +351,14 @@ def _ask_llm(url: str, model: str, text: str, api_key: str = "", backend: str = 
 
 
 def _test_translation(cfg: dict) -> None:
-    from config import DEFAULT_TRANSLATION_PORT
-
     header("Test Translation")
     bk = cfg.get("translation_backend", "llamacpp")
-    h = cfg.get("translation_host", "127.0.0.1")
-    p = cfg.get("translation_port", DEFAULT_TRANSLATION_PORT)
-    m = cfg.get("translation_model", "")
-    key = "".join((cfg.get("translation_api_key", "") or "").splitlines()).strip()
-    bi = backend_info(bk)
+    kind = "online" if is_online(cfg) else "translation"  # whose model and key
+    m = cfg.get(f"{kind}_model", "")
+    key = "".join((cfg.get(f"{kind}_api_key", "") or "").splitlines()).strip()
+    address = translator_address(cfg)
 
-    info(f"Backend: {bi.get('name', bk)} ({h}:{p})")
+    info(f"Backend: {backend_info(bk)['name']} ({address})")
     if m:
         info(f"Model: {m}")
     if key:
@@ -358,9 +366,9 @@ def _test_translation(cfg: dict) -> None:
     print()
 
     info("Checking server connectivity...")
-    st = check_translation_server(h, p, bi, *([key] if key else []))
+    st = translator_state(cfg)
     if not st["up"]:
-        error(f"Server not reachable at {h}:{p}")
+        error(f"Server not reachable at {address}" + (f": {st['error']}" if st.get("error") else ""))
         if bk == "llamacpp":
             warn("Make sure you started Yume first (main menu → Start Yume)")
             info(f"{C.DIM}The translation server starts automatically when you launch.{C.RESET}")
@@ -371,10 +379,14 @@ def _test_translation(cfg: dict) -> None:
     txt = ask_input("Test sentence (Japanese)", "\u4eca\u65e5\u306f\u3044\u3044\u5929\u6c17\u3067\u3059\u306d")
     info(f"Sending: {txt}")
     print()
-    url = f"http://{h}:{p}{bi.get('ap', '/v1/chat/completions')}"  # noqa: S5332 — local LLM backend
     try:
-        # llama-cpp-python serves one model; every other backend needs the name
-        tr = _ask_llm(url, "" if bk == "llamacpp" else m, txt, api_key=key, backend=bk)
+        if is_online(cfg):
+            info("Waiting...")
+            tr = client().Online().chat(cfg["online_url"], key, m, _test_messages(txt), 200)
+        else:
+            url = f"http://{address}{CHAT_PATH}"  # noqa: S5332 — local LLM backend
+            # llama-cpp-python serves one model; every other backend needs the name
+            tr = _ask_llm(url, "" if bk == "llamacpp" else m, txt, api_key=key, backend=bk)
         if tr:
             print()
             success(f"Translation: {C.BOLD}{tr.strip()}{C.RESET}")
