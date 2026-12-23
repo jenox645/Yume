@@ -202,8 +202,10 @@ class TestHostRunsAsTheBrowserRunsIt:
         import _winapi
 
         py_dir = tmp_path / "田中 100% é"  # a junction to this Python's folder
-        _winapi.CreateJunction(str(Path(sys.executable).parent), str(py_dir))
-        python = str(py_dir / Path(sys.executable).name)
+        # The whole folder: in a virtual environment (START_YUME makes one),
+        # python.exe is in Scripts and needs the pyvenv.cfg above it
+        _winapi.CreateJunction(sys.prefix, str(py_dir))
+        python = str(py_dir / Path(sys.executable).relative_to(sys.prefix))
         self._launcher_answers(tmp_path, monkeypatch, python, tmp_path / "設定")
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell launcher")

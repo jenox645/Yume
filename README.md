@@ -4,7 +4,7 @@
 
 **You'll Understand More Easily.** Subtitles for any video, made on your own computer.
 
-![Version](https://img.shields.io/badge/version-0.3.0-blue)
+![Version](https://img.shields.io/badge/version-0.4.0-blue)
 [![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
 </div>

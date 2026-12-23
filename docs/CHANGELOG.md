@@ -1,6 +1,6 @@
 # Changelog
 
-### Unreleased
+### v0.4.0
 
 - **Online translation, if you want it:** an online service (Gemini, OpenAI, OpenRouter, DeepSeek, Mistral, Claude, or any other with an OpenAI-compatible API) can translate instead of a model on your PC. It is off until you set it up under Settings → Translation settings → Change backend → Online service. You need your own key, the service may charge for it, and the subtitle text and the video's title are sent there. Whisper still runs on your PC, and turning it off brings your local translator back as it was.
 - **Imported settings cannot redirect your keys:** a settings file that names another translation server no longer keeps the key saved for yours.
@@ -8,6 +8,7 @@
 - **Starting in the middle of a video without a graphics card:** Whisper spent about 20 s on a preview whose lines were then dropped. It now goes straight to the lines you need.
 - **Songs start showing lines sooner when YouTube refuses the preview:** now and then it turns one download down and takes the next. The preview now asks once more, and the log says why it failed.
 - **Linux clocks:** when the clock was put right after Yume had started (a PC that also runs Windows, a board without a battery), Stop did nothing and Start could run Yume twice.
+- **Your own translation server can ask for a key:** Settings → Translation settings → API key. It is sent only to that server, the terminal shows its last 4 characters, and logs never have it. A thinking model on a custom server is asked not to think, which left the subtitles empty.
 - **Exported settings leave out your translation API key.** Importing them keeps the key already on that PC.
 - **One click to the right language:** when a video sounds like another language than the one picked, the notice has a button ("Switch to Korean") that changes it and starts again. A language Yume does not offer gets a hint to try Auto-detect.
 - **More shortcuts:** Alt+, and Alt+. show the subtitles 0.3 s earlier or later, Alt+U hides or shows the translation, and the window says what changed. Hiding the translation no longer starts the video over. The popup lists the keys and where to change them.
@@ -16,6 +17,10 @@
 - **No login:** Settings → YouTube auth can now be set so that Yume never reads your browser's cookies. Before, a refused download tried them whatever was picked.
 - **The Yume icon shows the state of each tab:** "on" with subtitles on, "!" when they stopped with an error.
 - **The popup says what the server is doing:** under the name it now reads Offline, Starting, Loading speech model, Ready with subtitles off, or Ready with the translator offline, instead of "Asleep" for all of them. The Models tab writes GPU (CUDA) and llama.cpp instead of internal names.
+- **Jumping ahead says what happens:** a part Yume has not heard yet shows "Transcribing..." instead of an empty screen. With the original line hidden, a line still waiting for its translation shows "Translating..." instead of an empty dark box.
+- **A translator that stopped is announced:** the video says that only the original text is shown, until the translator answers again.
+- **A failed start says why:** the popup said subtitles were on after a start that had failed. It now shows the reason.
+- **Popup by keyboard and screen reader:** arrow keys move between the tabs, every icon button has a name, the focus is visible, and the colours reach WCAG AA contrast in light and dark. Every change is now checked for it.
 - **Progress without hovering:** "Listening 2/8" stays visible over the video while Yume works. Before, it only showed with the pointer on the subtitles.
 - **Vertical subtitles can be moved and closed:** a small bar appears on hover, and the popup says when the source language does not allow the vertical style.
 - **Smaller popup fixes:** Timing says which way is earlier and later, also to screen readers; a warning shows when every subtitle line is off; a History export says which language it saved.
@@ -34,6 +39,8 @@
 - **The terminal keeps what is yours:** Ctrl+C at a question cancels instead of accepting; leaving "Setup again" halfway no longer turns off one-click start; a config file Yume cannot read is kept as `yume_config.json.broken`; files saved with a byte order mark are read; an interrupted FFmpeg or Deno install no longer counts as installed; a failed Whisper start also stops the translator, which kept its graphics memory; `launch` without a terminal keeps the servers running and downloads nothing unasked.
 - **Stopping Yume leaves other programs' Deno alone:** `yume stop` killed any Deno process on port 4416, the PO-token helper's port. Yume now starts its helper by its full path and only stops a Deno whose command line has it. Found by Greptile.
 - **YouTube's list pages keep subtitles on:** going back to the home page, a search or a channel turned them off with "No video found on this page". Yume now waits there, shows nothing, and follows the next video you open. Other sites still say it.
+- **The "Yume is running" screen stays** in the terminal, with the next step. It was cleared as soon as it appeared.
+- **Newer building blocks:** CTranslate2 4.9.1 (runs Whisper), PyAV 18.1.1 (reads audio) and NumPy 2.5.5, for new installs. An existing install keeps its versions, which still work.
 - **History:** deleting a video also drops the lines the server still held, so it is heard again instead of coming back as it was (a page that is showing it keeps its lines); an export leaves out the broken translations the player already hides.
 
 ### v0.3.0
