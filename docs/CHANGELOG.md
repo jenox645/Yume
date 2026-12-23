@@ -1,5 +1,9 @@
 # Changelog
 
+### Unreleased
+
+- **English translations stay on their own line:** when a sentence was cut over two lines, a general model such as Qwen2.5 could join the halves and show every line after it one line early. Yume now asks for each line by its number. Hy-MT2 translates line by line and never did this. Lines already translated keep their text until you delete the video from History.
+
 ### v0.4.0
 
 - **Online translation, if you want it:** an online service (Gemini, OpenAI, OpenRouter, DeepSeek, Mistral, Claude, or any other with an OpenAI-compatible API) can translate instead of a model on your PC. It is off until you set it up under Settings → Translation settings → Change backend → Online service. You need your own key, the service may charge for it, and the subtitle text and the video's title are sent there. Whisper still runs on your PC, and turning it off brings your local translator back as it was.
