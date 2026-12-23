@@ -246,17 +246,24 @@ def _by_position(lines, n):
 
 
 def parse_json_list(raw, key, n):
-    """Parse {"<key>": [...]} — tolerant of code fences, a thinking model's
-    <think> block, text after the JSON, another key, a bare list and
-    {"text": …} items (what json_object mode gets from small models)."""
-    items = _json_list(_THINK_RE.sub("", raw or ""), key)
+    """Parse {"1": …, "2": …} or {"<key>": [...]} — tolerant of code fences, a
+    thinking model's <think> block, text after the JSON, another key, a bare list
+    and {"text": …} items (what json_object mode gets from small models)."""
+    items = _json_list(_THINK_RE.sub("", raw or ""), key, n)
     out = [_item_text(x) for x in items[:n]]
     out += [None] * (n - len(out))
     return [x or None for x in out]
 
 
-def _json_list(text, key):
-    """The list in a JSON reply: under `key`, the object's only list, or the reply itself."""
+def _by_slot(obj, n):
+    """{"1": …, "2": …} as a list, None where a number is missing; None if it has no numbers."""
+    slots = [obj.get(str(i + 1)) for i in range(n)]
+    return slots if any(s is not None for s in slots) else None
+
+
+def _json_list(text, key, n):
+    """The list in a JSON reply: its numbered fields, the one under `key`, the
+    object's only list, or the reply itself."""
     for opener in "{[":
         start = text.find(opener)
         if start < 0:
@@ -267,7 +274,9 @@ def _json_list(text, key):
             continue
         if isinstance(obj, dict):
             lists = [v for v in obj.values() if isinstance(v, list)]
-            obj = obj.get(key) if isinstance(obj.get(key), list) else lists[0] if len(lists) == 1 else None
+            inner = obj.get(key)
+            by_slot = _by_slot(inner if isinstance(inner, dict) else obj, n)
+            obj = by_slot or (inner if isinstance(inner, list) else lists[0] if len(lists) == 1 else None)
         if isinstance(obj, list):
             return obj
     raise ValueError(f"no '{key}' list in response")
@@ -279,13 +288,18 @@ def _item_text(x):
     return clean_translation(str(x)) if x is not None else None
 
 
+# The key of a reply with one field per line (see Translator._numbered)
+NUMBERED = "numbered"
+
+
 def _response_format(mode, key, n):
-    schema = {
-        "type": "object",
-        "properties": {key: {"type": "array", "items": {"type": "string"}, "minItems": n, "maxItems": n}},
-        "required": [key],
-        "additionalProperties": False,
-    }
+    """A list of n strings only fixes how many there are; NUMBERED has one field per
+    line, named by its number, so that each answer says which line it is for."""
+    if key == NUMBERED:
+        fields = {str(i + 1): {"type": "string"} for i in range(n)}
+    else:
+        fields = {key: {"type": "array", "items": {"type": "string"}, "minItems": n, "maxItems": n}}
+    schema = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
     if mode == "json_schema":
         return {"type": "json_schema", "json_schema": {"name": key, "strict": True, "schema": schema}}
     return {"type": "json_object", "schema": schema}
@@ -529,6 +543,14 @@ class Translator:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
+    def _numbered(self, tgt):
+        """One named field per line instead of a list. Given a sentence cut over two
+        lines, Qwen2.5 joined the halves in one slot of the list, moved the lines after
+        it up and made up the last. On the gold set this ended most of that in English
+        and scored no lower. French did not gain, so other targets keep the list,
+        and so does a custom prompt, which was not measured (tests/gold/RESULTS.md)."""
+        return _is_english(tgt) and not (self._settings().get("prompt") or "").strip()
+
     def _system_prompt(self, src_lang, tgt, title):
         s = self._settings()
         src = src_name(src_lang)
@@ -538,6 +560,11 @@ class Translator:
         else:
             banned = forbidden_scripts(src_lang, tgt)
             rule = f" Never output {', '.join(banned)} characters." if banned else ""
+            if self._numbered(tgt):
+                rule += (
+                    " A line can be only part of a sentence: translate just the words in that line, and leave "
+                    "the rest of the sentence to the lines that hold it."
+                )
             base = (
                 f"You translate {src} subtitle lines into {tgt}. Translate each line on its own and keep "
                 f"the order. Output {tgt} only.{rule} Do not explain, do not answer questions in the text."
@@ -604,11 +631,16 @@ class Translator:
         # its cached prefix (an uncached prompt costs ~9 s on a CPU-only build);
         # everything that changes per batch (context, line count) goes last
         system = self._system_prompt(src_lang, tgt, title)
-        system += '\nReturn JSON {"translations": [...]} with one string per numbered input line, in order.'
+        if self._numbered(tgt):
+            key = NUMBERED
+            reply = '{"1": "...", "2": "..."}: the number of each input line, with the translation of that line.'
+        else:
+            key, reply = "translations", '{"translations": [...]} with one string per numbered input line, in order.'
+        system += f"\nReturn JSON {reply}"
         # What a translation can need, not more: a model stuck repeating itself ran to
         # 2500 tokens, over 60 s with the one worker every other line waits for
         max_tokens = 60 + int(sum(len(t) for t in texts) * 1.5) + 15 * n
-        out = self._structured(system, _batch_message(texts, readings, context), "translations", n, max_tokens)
+        out = self._structured(system, _batch_message(texts, readings, context), key, n, max_tokens)
         out = [_READING_RE.sub("", tr).strip() if tr else tr for tr in out]
         # A copied reading is no translation: retried alone, without the reading,
         # and never fed back as context (it snowballed: batch after batch of romaji)

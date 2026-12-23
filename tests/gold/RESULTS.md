@@ -120,6 +120,29 @@ Hy-MT2-7B is the recommendation, Hy-MT2-1.8B the one for small cards. No thinkin
 llama.cpp b11407. Arabic romanization by the LLM stayed usable on 7B and got worse on 1.8B. Custom prompts keep the
 JSON route. French rests on 4 clips, and the blind reading is one reader's.
 
+### Translations one line early (December 2026)
+
+In a real talk (3Nu7vjkXJwY, 547-555 s) Qwen2.5 put three translations on the wrong line. One sentence was cut over
+two lines; the model joined the halves in one slot of the list, moved the next line up and made up the last. The
+schema fixes how many strings there are, not which line each is for. chrF joins the lines of a clip and cannot see it,
+so `mt.py score` now counts **slips**: lines that fit a neighbour's translation better than their own, held against
+Hy-MT2-7B, which gets one line per request.
+
+Tried on Qwen2.5-7B Q3_K_M: a rule in the prompt ("a line can be only part of a sentence..."), one JSON field per line
+named by its number, both, and copying each source line before its translation. On 14 batches prone to slip, 3 times
+each: 35 slips before, 14 with the rule, 16 with numbers, 10 with both (every one read was a false alarm), 12 with
+copying, at twice the time. Both together went on to the whole set:
+
+| Qwen2.5-7B Q3_K_M | chrF EN, each run | Names EN | Slips EN (891 lines) | s per 10 lines |
+|---|---|---|---|---|
+| A list (3 runs, one from November) | 56.3, 56.4, 56.1 | 107, 103, 101 | 10, 18, 12 | 2.6-2.9 |
+| **Numbered fields and the rule (4 runs)** | 57.0, 56.8, 56.4, 57.1 | 103, 103, 104, 102 | **4, 5, 5, 6** | 3.2-3.4 |
+
+French did not gain: 58.7 and 58.6 against 59.4 and 59.7, and over five more runs of its 4 talks 59.3 against 59.5,
+with 0 slips against 1, more literal when read. So only English with the built-in prompt changed; the requests for other
+targets, custom prompts and Hy-MT2 are byte for byte what they were. With the final code French scored 59.3 and 59.1.
+The batch from the talk, 20 times: 4 right before, 20 after. The other general models were not measured.
+
 ### Hy-MT3 (December 2026)
 
 Tencent's successor, Apache-2.0 like Hy-MT2, with the same prompt template and the same recommended sampling, so

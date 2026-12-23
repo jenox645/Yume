@@ -280,6 +280,35 @@ def line_faults(result, target):
     return {"lines": len(out), "empty": empty, "leak": leak, "repeat": repeat, "long": long}
 
 
+# Translates one line per request, so its lines cannot slide: what the others are held against
+YARDSTICK = "hy7prod"
+_STOP = set(
+    "the a an and or of to in on at is are was were be it its this that i you he she we they my your his her our "
+    "their me him them us for with so but as not do does did have has had will would can could there here if when "
+    "what who le la les de des du un une et ou en à au aux est sont je tu il elle on nous vous ils ce cette ces que "
+    "qui ne pas pour dans sur avec se sa son ses mon ma mes".split()
+)
+
+
+def _alike(a, b):
+    a, b = ({w[:6] for w in re.findall(r"[a-zà-ÿœ']+", x.lower()) if w not in _STOP} for x in (a, b))
+    return 2 * len(a & b) / (len(a) + len(b)) if a and b else 0
+
+
+def slips(out, alone):
+    """Lines whose translation fits a neighbour's line better than their own. chrF joins a clip's
+    lines and cannot see this. Finds about two thirds of lines shifted on purpose in English, half in French."""
+    found = []
+    for i, line in enumerate(out):
+        for j in (i + 1, i - 1):
+            if 0 <= j < len(out) and _alike(alone[i], alone[j]) < 0.3:
+                near = _alike(line, alone[j])
+                if near >= 0.34 and near - _alike(line, alone[i]) >= 0.2:
+                    found.append(i)
+                    break
+    return found
+
+
 def _report(name, clips, target):
     rows, faults, names_hit, names_all, times = [], collections.Counter(), 0, 0, []
     for clip in clips:
@@ -288,6 +317,11 @@ def _report(name, clips, target):
             continue
         result = json.loads(path.read_text(encoding="utf-8"))
         faults.update(line_faults(result, target))
+        yardstick = DATA / "mt" / YARDSTICK / path.name
+        if yardstick.exists():
+            alone = json.loads(yardstick.read_text(encoding="utf-8"))
+            if [t for *_, t in alone["lines"]] == [t for *_, t in result["lines"]]:
+                faults["slips"] += len(slips(result["out"], alone["out"]))
         times += result["seconds"]
         ref_path = _ref_path(clip, target)
         if ref_path.exists():
@@ -301,7 +335,8 @@ def _report(name, clips, target):
     time_s = statistics.median(times) if times else 0
     return (
         f"chrF {median:5.1f} ({len(rows)})  names {names_hit}/{names_all}  {time_s:4.1f} s/batch  "
-        f"lines {faults['lines']} empty {faults['empty']} leak {faults['leak']} repeat {faults['repeat']} long {faults['long']}"
+        f"lines {faults['lines']} empty {faults['empty']} leak {faults['leak']} repeat {faults['repeat']} long {faults['long']} "
+        f"slips {faults['slips']}"
     )
 
 
