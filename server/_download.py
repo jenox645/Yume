@@ -101,7 +101,8 @@ def _ytdlp_format_passes(url, label, extra_args, output_template, output_path, p
         tag = f"{label}/{fmt_pass}"
         print(f"[Yume] Trying yt-dlp ({tag}): {url[:80]}...")
         try:
-            result = _run_tool(_ytdlp_audio_cmd(url, fmt_args, extra_args, output_template, pp_opts))
+            with _ytdlp.in_use():
+                result = _run_tool(_ytdlp_audio_cmd(url, fmt_args, extra_args, output_template, pp_opts))
         except subprocess.TimeoutExpired:
             print(f"[Yume] yt-dlp ({label}) timed out")
             raise _TimedOut from None

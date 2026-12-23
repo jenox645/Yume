@@ -1,9 +1,5 @@
 # Changelog
 
-### Unreleased
-
-- **English translations stay on their own line:** when a sentence was cut over two lines, a general model such as Qwen2.5 could join the halves and show every line after it one line early. Yume now asks for each line by its number. Hy-MT2 translates line by line and never did this. Lines already translated keep their text until you delete the video from History.
-
 ### v0.4.0
 
 - **Online translation, if you want it:** an online service (Gemini, OpenAI, OpenRouter, DeepSeek, Mistral, Claude, or any other with an OpenAI-compatible API) can translate instead of a model on your PC. It is off until you set it up under Settings → Translation settings → Change backend → Online service. You need your own key, the service may charge for it, and the subtitle text and the video's title are sent there. Whisper still runs on your PC, and turning it off brings your local translator back as it was.
@@ -46,6 +42,8 @@
 - **The "Yume is running" screen stays** in the terminal, with the next step. It was cleared as soon as it appeared.
 - **Newer building blocks:** CTranslate2 4.9.1 (runs Whisper), PyAV 18.1.1 (reads audio) and NumPy 2.5.5, for new installs. An existing install keeps its versions, which still work.
 - **History:** deleting a video also drops the lines the server still held, so it is heard again instead of coming back as it was (a page that is showing it keeps its lines); an export leaves out the broken translations the player already hides.
+- **English translations stay on their own line:** when a sentence was cut over two lines, a general model such as Qwen2.5 could join the halves and show every line after it one line early. Yume now asks for each line by its number. Hy-MT2 translates line by line and never did this. Lines already translated keep their text until you delete the video from History.
+- **The first video after a yt-dlp update:** Yume updates yt-dlp when it starts, and replaced the program while the first download was starting it. Downloads then failed or began late, and a talk could be taken for a song and have its vocals separated. The new version is now prepared on the side and takes over once no download is running.
 
 ### v0.3.0
 

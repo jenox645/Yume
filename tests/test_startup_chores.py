@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -83,7 +84,7 @@ def test_a_stamp_from_yesterday_allows_another_check(monkeypatch, ytdlp_exe):
     os.utime(stamp, (time.time() - 90000, time.time() - 90000))
     calls = _ytdlp_answers(monkeypatch, _reply(0))
     assert _startup.maybe_update_ytdlp(OLD) == f"{OLD} (latest)"
-    assert [str(ytdlp_exe), "-U"] in calls
+    assert [cmd[-1] for cmd in calls] == ["-U", "--version"]
 
 
 def test_a_failed_update_says_so_and_does_not_stamp(monkeypatch, ytdlp_exe, capsys):
@@ -107,6 +108,107 @@ def test_an_update_that_blows_up_keeps_the_version(monkeypatch, ytdlp_exe, capsy
     monkeypatch.setattr(_startup.subprocess, "run", run)
     assert _startup.maybe_update_ytdlp(OLD) == f"{OLD} (could not update — Tools → yt-dlp)"
     assert "update failed:" in capsys.readouterr().out
+
+
+def _replacing_itself(monkeypatch, exe, meanwhile=lambda: None, new=("new", "2026.09.01")):
+    """`yt-dlp -U` as it is: the file it was started from is moved away and written anew."""
+    exe.write_text("old")
+
+    def run(cmd, **kw):
+        program = Path(cmd[0])
+        if cmd[-1] == "-U":
+            program.write_text("half")
+            meanwhile()
+            program.write_text(new[0])
+            return _reply(0)
+        return _reply(0, stdout=(new[1] if program.read_text() == new[0] else OLD) + "\n")
+
+    monkeypatch.setattr(_startup.subprocess, "run", run)
+
+
+def test_a_download_during_the_update_finds_a_whole_yt_dlp(monkeypatch, ytdlp_exe):
+    """One-click start sends the first video while yt-dlp updates itself: 3 of 9 starts of
+    the real one crashed ("failed to open archive file!"), and a talk lost its category."""
+    found = []
+    _replacing_itself(monkeypatch, ytdlp_exe, lambda: found.append(ytdlp_exe.read_text()))
+    assert _startup.maybe_update_ytdlp(OLD) == f"2026.09.01 (updated from {OLD})"
+    assert found == ["old"]
+    assert ytdlp_exe.read_text() == "new"
+    assert sorted(p.name for p in ytdlp_exe.parent.iterdir()) == [".yt-dlp-update-check", "yt-dlp"]
+
+
+def test_the_new_yt_dlp_waits_for_the_running_download(monkeypatch, ytdlp_exe):
+    _replacing_itself(monkeypatch, ytdlp_exe)
+    said = []
+    update = threading.Thread(target=lambda: said.append(_startup.maybe_update_ytdlp(OLD)), daemon=True)
+    with _startup._ytdlp.in_use():
+        update.start()
+        update.join(0.5)
+        assert update.is_alive() and ytdlp_exe.read_text() == "old"
+        with _startup._ytdlp.in_use():  # the next download does not wait for the update
+            pass
+    update.join(10)
+    assert said == [f"2026.09.01 (updated from {OLD})"] and ytdlp_exe.read_text() == "new"
+
+
+def test_a_yt_dlp_never_free_is_updated_another_time(monkeypatch, ytdlp_exe, capsys):
+    _replacing_itself(monkeypatch, ytdlp_exe)
+    monkeypatch.setattr(_startup, "YTDLP_SWAP_WAIT_S", 0.2)
+    with _startup._ytdlp.in_use():
+        assert "could not update" in _startup.maybe_update_ytdlp(OLD)
+    assert "in use" in capsys.readouterr().out
+    assert sorted(p.name for p in ytdlp_exe.parent.iterdir()) == ["yt-dlp"]  # no stamp: the next start tries again
+
+
+def test_a_file_windows_still_holds_is_tried_again(monkeypatch, ytdlp_exe):
+    """A stopped download's own child can outlive it for a moment."""
+    _replacing_itself(monkeypatch, ytdlp_exe)
+    replace, refused = os.replace, []
+
+    def held(src, dst):
+        if len(refused) < 2:
+            refused.append(dst)
+            raise PermissionError("in use by another process")
+        replace(src, dst)
+
+    monkeypatch.setattr(_startup._ytdlp.os, "replace", held)
+    assert "updated from" in _startup.maybe_update_ytdlp(OLD)
+    assert len(refused) == 2 and ytdlp_exe.read_text() == "new"
+
+
+def test_an_update_that_does_not_start_is_not_swapped_in(monkeypatch, ytdlp_exe):
+    _replacing_itself(monkeypatch, ytdlp_exe, new=("broken", ""))
+    assert "could not update" in _startup.maybe_update_ytdlp(OLD)
+    assert ytdlp_exe.read_text() == "old"
+
+
+@pytest.mark.parametrize("use", ["download", "stream url", "preview", "check"])
+def test_every_run_of_yt_dlp_holds_off_the_swap(monkeypatch, tmp_path, use):
+    import _download
+    import _stream
+
+    held = []
+
+    def run(cmd, **kw):
+        held.append(_startup._ytdlp._users)
+        raise OSError("stop here")
+
+    for module in (_download, _stream, _startup._ytdlp):
+        monkeypatch.setattr(module.subprocess, "run", run)
+    monkeypatch.setattr(_stream.subprocess, "Popen", run)
+    monkeypatch.setitem(_startup._ytdlp._ytdlp_cache, "available", None)
+    url = "https://example.com/v"
+    if use == "download":
+        _download._ytdlp_format_passes(url, "no-auth", [], "o", "o.wav", "")
+    elif use == "stream url":
+        _stream._resolve_stream_url(url)
+    elif use == "preview":
+        with pytest.raises(OSError):
+            _stream._pipe_segment(url, 0, 30, str(tmp_path / "s.wav"))
+    else:
+        _startup._ytdlp.check_ytdlp()
+    assert held and all(n == 1 for n in held)
+    assert _startup._ytdlp._users == 0
 
 
 # ── Deno auth ─────────────────────────────────────────────────────────────────
