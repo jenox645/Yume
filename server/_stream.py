@@ -76,7 +76,8 @@ def _ask_ytdlp(url, fmt_args, auth_args):
         *_ytdlp.ytdlp_cmd(), "--print", "urls", "--print", "%(categories.0)s", *fmt_args,
         "--no-playlist", "--no-exec", *auth_args, "--", url,
     ]  # fmt: skip
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    with _ytdlp.in_use():
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
 
 
 def get_stream_url(url):
@@ -156,7 +157,7 @@ def _pipe_segment(url, start_time, duration, output_path):
         "ffmpeg", "-y", "-loglevel", "error", "-i", "pipe:0", "-ss", str(start_time), "-t", str(duration),
         *_WAV_16K_MONO, output_path,
     ]  # fmt: skip
-    with tempfile.TemporaryFile() as said:
+    with tempfile.TemporaryFile() as said, _ytdlp.in_use():
         download = subprocess.Popen(ytdlp, stdout=subprocess.PIPE, stderr=said)
         try:
             result = subprocess.run(ffmpeg, stdin=download.stdout, capture_output=True, timeout=PIPE_TIMEOUT_S)

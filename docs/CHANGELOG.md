@@ -1,5 +1,9 @@
 # Changelog
 
+### Unreleased
+
+- **The first video after a yt-dlp update:** Yume updates yt-dlp when it starts, and replaced the program while the first download was starting it. Downloads then failed or began late, and a talk could be taken for a song and have its vocals separated. The new version is now prepared on the side and takes over once no download is running.
+
 ### v0.4.0
 
 - **Online translation, if you want it:** an online service (Gemini, OpenAI, OpenRouter, DeepSeek, Mistral, Claude, or any other with an OpenAI-compatible API) can translate instead of a model on your PC. It is off until you set it up under Settings → Translation settings → Change backend → Online service. You need your own key, the service may charge for it, and the subtitle text and the video's title are sent there. Whisper still runs on your PC, and turning it off brings your local translator back as it was.
