@@ -435,7 +435,7 @@ def test_a_failed_custom_stream_url_gives_advice_not_raw_output(monkeypatch, tmp
         )
 
     monkeypatch.setattr(_download.subprocess, "run", fake_run)
-    monkeypatch.setattr(_download.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
+    monkeypatch.setattr(_download._audio.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
     path, err = _download.download_direct("https://cdn.example.com/a.m3u8")
     assert path is None
     # was the raw stderr tail ("[generic] x: Downloading ERROR: …"), and the generic 403 advice

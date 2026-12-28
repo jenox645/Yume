@@ -124,7 +124,7 @@ User config lives at `config/yume_config.json` (auto-created). Key defaults:
 - Three sources: `VERSION` in `yume/constants.py`, `SERVER_VERSION` in `server/_state.py`, `"version"` in `extension/manifest.json` (the popup reads it) — plus the README badge. Tests check they match.
 
 **Temp file cleanup:**
-- Downloads live in `yume_*` temp dirs; delete with `_audio.remove_temp()` in `finally`; server startup removes leftovers older than an hour
+- Downloads live in `yume_*` temp dirs: make them with `_audio.temp_dir()`, delete with `_audio.remove_temp()` in `finally`; `Processes.stop()` deletes a stopped server's (by its run id), server startup leftovers older than an hour
 
 **Line endings:** many tracked files are CRLF; scripted edits must preserve each file's line endings. `.sh`/`.command` must stay LF (`.gitattributes`).
 

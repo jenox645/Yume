@@ -119,8 +119,10 @@ A segment in a poll: `{id, start, end, text, translation, romaji, confidence, hi
 - **Whisper models:** add or change models only in `yume/hardware.WHISPER_MODELS`,
   `_VALID_MODELS` in `server/_api.py` and the popup's `<select>`. Multilingual
   models only (`*.en` and `distil-*` cannot transcribe Yume's languages).
-- **Temp files:** downloads live in `yume_*` temp dirs; `_audio.remove_temp()`
-  deletes them, and server startup removes leftovers older than an hour.
+- **Temp files:** downloads live in `yume_*` temp dirs, made by `_audio.temp_dir()`;
+  `_audio.remove_temp()` deletes them. `yume.servers.Processes.stop()` deletes what a
+  stopped server was working on (the dirs with its run id, never another server's), and
+  server startup removes leftovers older than an hour.
 - **Line endings:** `.sh` / `.command` must stay LF (`.gitattributes`).
 
 ## Versioning

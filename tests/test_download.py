@@ -183,13 +183,13 @@ def test_a_tiny_ffmpeg_output_is_a_failure(monkeypatch, no_auth):
 
 def test_failure_removes_the_temp_dir(monkeypatch, no_auth):
     made = []
-    real_mkdtemp = _download.tempfile.mkdtemp
+    real_mkdtemp = _download._audio.tempfile.mkdtemp
 
     def mkdtemp(**kw):
         made.append(real_mkdtemp(**kw))
         return made[-1]
 
-    monkeypatch.setattr(_download.tempfile, "mkdtemp", mkdtemp)
+    monkeypatch.setattr(_download._audio.tempfile, "mkdtemp", mkdtemp)
     Tools(monkeypatch)
     path, _err = _download.download_full_audio(DIRECT)
     assert path is None
@@ -239,7 +239,7 @@ def test_ffmpeg_direct_survives_a_timeout_and_an_exception(monkeypatch, no_auth,
 def _direct_temp(monkeypatch, tmp_path):
     out = tmp_path / "yume_direct_x"
     out.mkdir()
-    monkeypatch.setattr(_download.tempfile, "mkdtemp", lambda prefix: str(out))
+    monkeypatch.setattr(_download._audio.tempfile, "mkdtemp", lambda prefix: str(out))
     return out
 
 

@@ -16,8 +16,11 @@ from __future__ import annotations
 import logging
 import os
 import re
+import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +37,10 @@ OLLAMA_LOG = "ollama.log"
 WHISPER_START_TIMEOUT_S = 240  # first run downloads the model (~1-3 GB)
 TRANSLATION_START_TIMEOUT_S = 180  # a large GGUF takes a while to load
 OLLAMA_START_TIMEOUT_S = 60
+TEMP_WAIT_S = 5  # for a stopped server's files to be let go of
+
+# Tells a server which temp folders are its own: server/_audio.temp_dir names them after it
+RUN_ID_ENV = "YUME_RUN_ID"
 
 # The config key holding each server's port: only these ports are freed when
 # Yume stops its servers (an Ollama service the user runs is never touched)
@@ -294,6 +301,7 @@ class Processes:
         self.hidden = hidden
         self.procs: list[tuple[str, subprocess.Popen]] = []
         self.logs: list = []
+        self.run_id = secrets.token_hex(8)
 
     def __iter__(self):
         return iter(self.procs)
@@ -304,12 +312,13 @@ class Processes:
     def names(self) -> list[str]:
         return [name for name, _p in self.procs]
 
-    def spawn(self, name: str, cmd: list[str], log_name: str, env: dict) -> subprocess.Popen:
+    def spawn(self, name: str, cmd: list[str], log_name: str, env: dict | None) -> subprocess.Popen:
         if self.hidden and cmd and cmd[0] == sys.executable:
             cmd = [console_python(), *cmd[1:]]
         lh = open_rotating_log(log_name)
         self.logs.append(lh)
         flags = CREATE_NO_WINDOW if (self.hidden and IS_WIN) else 0
+        env = {**(os.environ if env is None else env), RUN_ID_ENV: self.run_id}
         # stdin: a child must never read the launcher's menu keys
         p = subprocess.Popen(  # nosec B603 — argv from the builders above
             cmd, stdout=lh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, creationflags=flags
@@ -352,6 +361,26 @@ class Processes:
             port = cfg.get(PORT_KEYS.get(name, ""))
             if port and not is_port_free(port):
                 kill_port_process(port, interactive=False)
+        whisper = [p for name, p in self.procs if name == "Whisper"]
+        if whisper and whisper[-1].poll() is not None and is_port_free(cfg["whisper_port"]):
+            self._remove_temp_dirs()
+
+    def _remove_temp_dirs(self) -> None:
+        """Delete the audio the stopped Whisper server was working on: 46 MB for a
+        four-minute song. Windows ends a server at once, so it cannot do it itself.
+        Only folders with this run's id: another Yume may be running."""
+        deadline = time.time() + TEMP_WAIT_S
+        while True:
+            left = [d for d in Path(tempfile.gettempdir()).glob(f"yume_{self.run_id}_*") if d.is_dir()]
+            for d in left:
+                shutil.rmtree(d, ignore_errors=True)
+            left = [d.name for d in left if d.exists()]
+            if not left:
+                return
+            if time.time() > deadline:  # the next start an hour from now or later deletes it
+                _log.warning("temp folder still in use, left for a later start: %s", ", ".join(left))
+                return
+            time.sleep(0.2)
 
 
 def wait_ready(p: subprocess.Popen | None, ready, timeout: float, stop=None, tick=None) -> tuple[str, bool]:

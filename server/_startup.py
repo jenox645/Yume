@@ -69,7 +69,57 @@ def shutdown_handler(signum, frame):
             os.unlink(_state.TOKEN_FILE)
         except Exception:
             pass
+    if sys.platform != "win32":  # Windows: end_downloads_with_server
+        try:
+            subprocess.run(["pkill", "-TERM", "-P", str(os.getpid())], timeout=5)  # nosec B603 B607 — our children
+        except (OSError, subprocess.SubprocessError):
+            pass
     sys.exit(0)
+
+
+def end_downloads_with_server():
+    """Windows: yt-dlp, ffmpeg and the other helpers end when this server does, however
+    it ends. They used to go on for the length of the download, into a temp folder that
+    nobody reads any more. Elsewhere shutdown_handler ends them.
+
+    The way Windows has for it is a job object: it ends every process in it once its
+    last handle is closed, and only this process holds one."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+            ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    extended_limits, kill_on_close = 9, 0x2000
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job = k.CreateJobObjectW(None, None)  # never closed: Windows does, when this process ends
+    limits = Limits(LimitFlags=kill_on_close)
+    if not (
+        job
+        and k.SetInformationJobObject(job, extended_limits, ctypes.byref(limits), ctypes.sizeof(limits))
+        and k.AssignProcessToJobObject(job, k.GetCurrentProcess())
+    ):
+        print(f"[Yume] Downloads may outlast this server (Windows error {ctypes.get_last_error()})")
 
 
 def setup_windows_console_handler():

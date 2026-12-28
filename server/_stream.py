@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 
+import _audio
 import _state
 import _ytdlp
 from _security import validate_url
@@ -126,9 +127,7 @@ def download_audio_segment(url, start_time, duration):
     if not _is_valid(url):
         return None
 
-    # yume_ prefix is required: the caller's cleanup and the startup sweep
-    # only remove yume_* directories — an unprefixed dir leaks on every call.
-    tmp_dir = tempfile.mkdtemp(prefix="yume_")
+    tmp_dir = _audio.temp_dir()
     output_path = os.path.join(tmp_dir, "segment.wav")
 
     path = None
