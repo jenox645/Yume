@@ -125,7 +125,7 @@ def test_a_busy_port_is_left_alone(logs, monkeypatch):
 
 
 def test_llamacpp_needs_a_model(logs, monkeypatch):
-    monkeypatch.setattr(servers, "translation_up", lambda cfg, bi: False)
+    monkeypatch.setattr(servers, "translation_state", lambda cfg, bi: {"up": False, "data": {}})
     monkeypatch.setattr(servers, "resolve_gguf", lambda cfg: None)
     assert ".gguf" in servers.start_llamacpp(CFG, {}, servers.Processes(), env=None).error
 

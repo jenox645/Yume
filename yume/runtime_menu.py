@@ -7,7 +7,7 @@ import time
 
 from yume import servers
 from yume.constants import LOGS_DIR, VERSION, backend_info
-from yume.network import check_server, translator_address, translator_state
+from yume.network import check_server, translator_address, translator_state, translator_word
 from yume.ui import C, ask_arrow, ask_yn, clear, error, info, pause, section, success, warn
 
 
@@ -85,20 +85,21 @@ def _handle_dead_servers(cfg: dict, procs: servers.Processes) -> bool:
 
 def _status_panel(cfg: dict, bi: dict) -> None:
     ws_up = check_server(cfg["whisper_host"], cfg["whisper_port"], "/health")["up"]
-    ts_up = translator_state(cfg)["up"]
+    ts = translator_state(cfg)
+    ts_word = translator_word(ts, "down")
 
     # Word + colour so status is readable without colour vision
-    def state(up: bool) -> str:
-        return f"{C.GREEN}running{C.RESET}" if up else f"{C.RED}down{C.RESET}"
+    def state(word: str) -> str:
+        return f"{C.GREEN if word == 'running' else C.RED}{word}{C.RESET}"
 
-    if ws_up and ts_up:
+    if ws_up and ts["up"]:
         success(f"{C.BOLD}Yume is running{C.RESET}  {C.DIM}v{VERSION}{C.RESET}")
     else:
         warn(f"{C.BOLD}Yume is running with a server down{C.RESET}  {C.DIM}v{VERSION}{C.RESET}")
     print()
     note = f"{C.DIM}({bi.get('name', 'translator')}){C.RESET}"
-    print(f"  Speech (Whisper)  {cfg['whisper_host']}:{cfg['whisper_port']}  {state(ws_up)}")
-    print(f"  Translator        {translator_address(cfg)}  {state(ts_up)}  {note}")
+    print(f"  Speech (Whisper)  {cfg['whisper_host']}:{cfg['whisper_port']}  {state('running' if ws_up else 'down')}")
+    print(f"  Translator        {translator_address(cfg)}  {state(ts_word)}  {note}")
     print()
     info("Next: open a video in your browser, click the Yume icon, and press Turn subtitles on.")
     info(f"{C.DIM}Keep this window open while watching — closing it stops subtitles.{C.RESET}")

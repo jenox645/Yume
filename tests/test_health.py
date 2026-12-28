@@ -25,6 +25,8 @@ class Check:
         self.tools = over.pop("tools", {"yt-dlp", "ffmpeg", "ffprobe", "deno"})
         self.whisper = over.pop("whisper", {"status": "ready"})  # /health JSON, {} when down
         self.translation_up = over.pop("translation_up", True)
+        self.translation_data = over.pop("translation_data", {})
+        self.holder = over.pop("holder", ("other.exe (PID 1234)", False))
         self.free_ports = over.pop("free_ports", set())
         self.port_owner = over.pop("port_owner", (1234, "other.exe"))
         self.e2e = over.pop("e2e", {"success": True, "translation": "Nice weather today"})
@@ -60,7 +62,8 @@ class Check:
             "disk_free_gb": MagicMock(return_value=100.0),
             "find_tool": lambda t: f"/tools/{t}" if t in self.tools else None,
             "check_server": lambda host, port, path: {"up": bool(self.whisper), "data": dict(self.whisper)},
-            "translator_state": lambda cfg: {"up": self.translation_up, "data": {}},
+            "translator_state": lambda cfg: {"up": self.translation_up, "data": self.translation_data},
+            "port_holder": lambda host, port: self.holder,
             "is_port_free": lambda port: port in self.free_ports,
             "get_port_process": MagicMock(return_value=self.port_owner),
             "find_gguf_models": MagicMock(return_value=self.ggufs),
@@ -114,6 +117,14 @@ def test_a_port_held_by_another_program_fails_with_a_fix():
     c = Check(whisper={}, translation_up=False, free_ports={5000}).go()
     assert c.row("Whisper port 5001")[1:] == (False, "held by other.exe (PID 1234), not by the server")
     assert any("Free port 5001" in line for line in c.advice)
+
+
+def test_a_silent_program_on_the_translators_port_is_named():
+    silent = {"translation_data": {"status": "silent"}}
+    name, ok, detail = Check(**silent).go().row("Translation port 5000")
+    assert not ok and "no answer from other.exe (PID 1234)" in detail and "busy translator" in detail
+    ours = Check(**silent, holder=("llama-server.exe (PID 9)", True)).go()
+    assert ours.row("Translation port 5000")[1:] == (True, "busy (generating)")
 
 
 def test_an_external_llm_that_is_down_fails():

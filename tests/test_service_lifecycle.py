@@ -192,7 +192,7 @@ class TestStartBackends:
     )
     def test_only_the_backends_yume_runs_are_started(self, monkeypatch, backend, calls):
         made = []
-        ok = types.SimpleNamespace(message=lambda: "")
+        ok = types.SimpleNamespace(message=lambda: "", notice="")
         monkeypatch.setattr(service.servers, "start_llamacpp", lambda *a, **k: made.append("llamacpp") or ok)
         monkeypatch.setattr(service.servers, "start_ollama", lambda *a, **k: made.append("ollama") or ok)
         sup = service._Supervisor({**CFG, "translation_backend": backend})

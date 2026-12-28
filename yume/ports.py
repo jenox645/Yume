@@ -142,6 +142,16 @@ def get_port_process(port: int) -> tuple[int | None, str | None]:
         return None, None
 
 
+def port_holder(host: str, port: int) -> tuple[str, bool]:
+    """(who holds the port, for a message; whether that is a server of Yume's kind)."""
+    if host not in ("127.0.0.1", "localhost", "::1"):  # on another computer: no way to look
+        return f"another program on {host}", False
+    pid, name = get_port_process(port)
+    if pid is None:
+        return "another program", False
+    return f"{name or 'unknown'} (PID {pid})", is_yume_process(pid, name)
+
+
 def kill_port_process(port: int, interactive: bool = True) -> bool:
     """Kill the process listening on a port. Returns True if freed.
 

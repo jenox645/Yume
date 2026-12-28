@@ -462,6 +462,8 @@ class Translator:
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310
                 data = json.loads(resp.read())
+            if s.get("backend") == "llamacpp" and not isinstance(data.get("models") or data.get("data"), list):
+                raise ValueError("another program answers there, not a translation server")
             models = [m.get("name") or m.get("id") for m in (data.get("models") or data.get("data") or [])]
             return {"up": True, "backend": s.get("backend"), "address": base, "models": models}
         except Exception as e:

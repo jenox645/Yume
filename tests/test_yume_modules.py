@@ -216,8 +216,8 @@ class TestCheckTranslationServer:
         result = check_translation_server("127.0.0.1", 19998)
         assert result["up"] is False
 
-    def test_socket_busy_returns_up_true(self):
-        """If HTTP fails but socket accepts a connection, server is 'busy'."""
+    def test_a_silent_socket_returns_up_true(self):
+        """Accepts a connection but does not answer: a busy translator, or another program."""
         from yume.network import check_translation_server
 
         # Bind a real socket so the connection succeeds
@@ -230,7 +230,7 @@ class TestCheckTranslationServer:
             port = srv.getsockname()[1]
             result = check_translation_server("127.0.0.1", port)
         assert result["up"] is True
-        assert result["data"].get("status") == "busy"
+        assert result["data"].get("status") == "silent"
 
 
 class TestServerGet:

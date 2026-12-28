@@ -19,7 +19,7 @@ from yume.constants import (
 )
 from yume.menus.hf_browser import browse_hf
 from yume.menus.online import go_local, menu_online, redact_api_key
-from yume.network import check_ollama_models, translator_address, translator_state
+from yume.network import check_ollama_models, translator_address, translator_state, translator_word
 from yume.online import client
 from yume.ports import find_free_port, get_port_process, is_port_free
 from yume.ui import C, ask_arrow, ask_input, ask_yn, bullet, error, header, info, pause, success, warn
@@ -95,7 +95,8 @@ def _menu_backend(cfg: dict) -> None:
         )
         info(f"API key: {C.CYAN + masked + C.RESET if masked else C.DIM + 'not set' + C.RESET}")
         st = translator_state(cfg)
-        (success if st["up"] else warn)(f"Status: {'RUNNING' if st['up'] else 'Not running'}")
+        word = translator_word(st, "not running")
+        (success if word == "running" else warn)(f"Status: {word}")
 
         ch = ask_arrow(
             "Options:",
@@ -368,13 +369,21 @@ def _test_translation(cfg: dict) -> None:
     info("Checking server connectivity...")
     st = translator_state(cfg)
     if not st["up"]:
+        if st.get("foreign"):
+            error(f"Another program answers at {address}, not a translation server")
+            info("Close that program, or change the port in Settings → Server addresses.")
+            pause()
+            return
         error(f"Server not reachable at {address}" + (f": {st['error']}" if st.get("error") else ""))
         if bk == "llamacpp":
             warn("Make sure you started Yume first (main menu → Start Yume)")
             info(f"{C.DIM}The translation server starts automatically when you launch.{C.RESET}")
         pause()
         return
-    success("Server reachable!")
+    if st["data"].get("status") == "silent":
+        warn(f"The program at {address} does not answer: a busy translator, or another program")
+    else:
+        success("Server reachable!")
 
     txt = ask_input("Test sentence (Japanese)", "\u4eca\u65e5\u306f\u3044\u3044\u5929\u6c17\u3067\u3059\u306d")
     info(f"Sending: {txt}")

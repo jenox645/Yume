@@ -91,11 +91,11 @@ def test_a_failure_without_a_log_says_only_what_it_knows(said):
 class Llama:
     """_start_llamacpp with everything around it faked."""
 
-    def __init__(self, monkeypatch, said, *, up=False, gguf="m.gguf", native=True, freed=True, result=None):
+    def __init__(self, monkeypatch, said, *, up=False, status="", gguf="m.gguf", native=True, freed=True, result=None):
         self.said = said
         self.spawned = []
         self.server_paths = [Path("llama-server")] if native else []
-        monkeypatch.setattr(launch, "check_translation_server", lambda *a: {"up": up})
+        monkeypatch.setattr(launch, "check_translation_server", lambda *a: {"up": up, "data": {"status": status}})
         monkeypatch.setattr(launch.servers, "resolve_gguf", lambda cfg: gguf)
         monkeypatch.setattr(yume.llama_server, "server_path", self._server_path)
         monkeypatch.setattr(yume.llama_server, "installed_build", lambda: {"tag": "b1", "variant": "cuda"})
@@ -119,6 +119,13 @@ def test_llamacpp_already_running_starts_nothing(said, monkeypatch):
     llama = Llama(monkeypatch, said, up=True)
     assert llama.go() is True
     assert llama.spawned == [] and said == ["success: llama.cpp server already running!"]
+
+
+def test_a_silent_program_is_asked_again_and_never_ended(said, monkeypatch):
+    llama = Llama(monkeypatch, said, up=True, status="silent", result=StartResult(notice="no answer yet"))
+    monkeypatch.setattr(launch, "kill_port_process", lambda port: pytest.fail("ended a program"))
+    assert llama.go() is True
+    assert llama.spawned and "warn: no answer yet" in said
 
 
 def test_no_gguf_says_where_to_get_one(said, monkeypatch):

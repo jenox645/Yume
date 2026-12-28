@@ -635,6 +635,7 @@ function translationView(t, whisperUp) {
 
 // What to do when something is down (shown only then)
 function serverHint(whisperUp, svc, starting) {
+  if (whisperUp && svc?.state === 'running' && svc.message) return svc.message;
   if (whisperUp) return 'Translation server is not reachable — check Settings → Translation settings in the Yume CLI.';
   if (starting) return 'Yume is starting — the first start can take a few minutes.';
   if (svc.ok) {

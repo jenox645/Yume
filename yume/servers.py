@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from yume.constants import TOOLS_DIR, SERVER_DIR, LOGS_DIR, IS_WIN, HEALTH_PATH_OLLAMA, CREATE_NO_WINDOW
+from yume.constants import TOOLS_DIR, SERVER_DIR, LOGS_DIR, IS_WIN, CREATE_NO_WINDOW, backend_info
 from yume.hardware import CUDA_ONLY_COMPUTE, detect_gpu
 from yume.utils import _run, find_gguf_models, find_ollama
 
@@ -37,6 +37,7 @@ OLLAMA_LOG = "ollama.log"
 WHISPER_START_TIMEOUT_S = 240  # first run downloads the model (~1-3 GB)
 TRANSLATION_START_TIMEOUT_S = 180  # a large GGUF takes a while to load
 OLLAMA_START_TIMEOUT_S = 60
+SILENT_WAIT_S = 10  # for a program on the translator's port to say what it is
 TEMP_WAIT_S = 5  # for a stopped server's files to be let go of
 
 # Tells a server which temp folders are its own: server/_audio.temp_dir names them after it
@@ -278,6 +279,7 @@ class StartResult:
     error: str = ""
     timed_out: bool = False  # still loading when the wait ended (a large model)
     already_running: bool = False
+    notice: str = ""  # it may not work, and why
     log_name: str = ""
     diagnosis: list[str] = field(default_factory=list)
 
@@ -448,13 +450,15 @@ def whisper_notice(cfg: dict) -> str:
     return check_server(cfg["whisper_host"], cfg["whisper_port"], "/health")["data"].get("notice", "")
 
 
-def translation_up(cfg: dict, backend: dict) -> bool:
+def translation_state(cfg: dict, backend: dict) -> dict:
     from yume.network import check_translation_server
 
     key = cfg.get("translation_api_key", "")
-    return check_translation_server(cfg["translation_host"], cfg["translation_port"], backend, *([key] if key else []))[
-        "up"
-    ]
+    return check_translation_server(cfg["translation_host"], cfg["translation_port"], backend, *([key] if key else []))
+
+
+def translation_up(cfg: dict, backend: dict) -> bool:
+    return translation_state(cfg, backend)["up"]
 
 
 # ── Starting the servers ──────────────────────────────────────────────────────
@@ -477,20 +481,73 @@ def start_whisper(cfg: dict, procs: Processes, env: dict, stop=None, tick=None, 
     )
 
 
+def _port_taken(cfg: dict) -> StartResult:
+    from yume.ports import port_holder
+
+    port = cfg["translation_port"]
+    return StartResult(
+        error=f"The translator's port {port} is taken by {port_holder(cfg['translation_host'], port)[0]}, "
+        "which is not a translation server",
+        diagnosis=[
+            "Close that program, or give the translator another port: "
+            "python pocket_yume.py settings → Server addresses."
+        ],
+    )
+
+
+def _who_has_the_port(cfg: dict, backend: dict, stop=None, tick=None) -> StartResult | None:
+    """Look at the translator's address before starting one there: None = nobody answers.
+
+    A translator that loads or works is used as it is. A program that accepts connections
+    but never answers may be one too (llama-cpp-python answers nothing while it translates):
+    unless it is of Yume's kind it gets SILENT_WAIT_S to speak, then Yume goes on and says so."""
+    from yume.ports import port_holder
+
+    def silent(st: dict) -> bool:
+        return st["up"] and st["data"].get("status") == "silent"
+
+    st = translation_state(cfg, backend)
+    who = ""
+    if silent(st):
+        who, ours = port_holder(cfg["translation_host"], cfg["translation_port"])
+        if ours:
+            return StartResult(already_running=True)
+
+        def spoke() -> str | None:
+            nonlocal st
+            st = translation_state(cfg, backend)
+            return "" if silent(st) else None
+
+        wait_ready(None, spoke, SILENT_WAIT_S, stop, tick)
+    if st.get("foreign"):
+        return _port_taken(cfg)
+    if not st["up"]:
+        return None
+    if not silent(st):
+        return StartResult(already_running=True)
+    return StartResult(
+        already_running=True,
+        notice=f"The translator's port {cfg['translation_port']} is held by {who}, which does not answer: a busy "
+        "translator, or another program. Lines stay untranslated until it answers. If it is another program, close "
+        "it, or change the port: python pocket_yume.py settings → Server addresses.",
+    )
+
+
 def start_llamacpp(
     cfg: dict, backend: dict, procs: Processes, env: dict, stop=None, tick=None, timeout=None
 ) -> StartResult:
     """Start the llama.cpp translation server unless it runs already."""
     from yume.ports import kill_port_process
 
-    if translation_up(cfg, backend):
-        return StartResult(already_running=True)
+    found = _who_has_the_port(cfg, backend, stop, tick)
+    if found is not None:
+        return found
     gguf = resolve_gguf(cfg)
     if gguf is None:
         return StartResult(error="no .gguf translation model in models/translation/")
     port = cfg["translation_port"]
     if not kill_port_process(port, interactive=False):
-        return StartResult(error=f"translation port {port} is used by another program")
+        return _port_taken(cfg)
     p = procs.spawn("Translation", llamacpp_command(cfg, gguf, port), TRANSLATION_LOG, {**env, "PYTHONUTF8": "1"})
     return _started(
         "Translation", p, TRANSLATION_LOG, lambda: None if translation_up(cfg, backend) else "",
@@ -500,13 +557,10 @@ def start_llamacpp(
 
 def start_ollama(cfg: dict, procs: Processes, env: dict, stop=None, tick=None, timeout=None) -> StartResult:
     """Start `ollama serve` unless Ollama runs already."""
-    from yume.network import check_server
-
-    def up() -> bool:
-        return check_server(cfg["translation_host"], cfg["translation_port"], HEALTH_PATH_OLLAMA)["up"]
-
-    if up():
-        return StartResult(already_running=True)
+    backend = backend_info("ollama")
+    found = _who_has_the_port(cfg, backend, stop, tick)
+    if found is not None:
+        return found
     ollama = find_ollama()
     try:
         if not ollama:
@@ -515,5 +569,11 @@ def start_ollama(cfg: dict, procs: Processes, env: dict, stop=None, tick=None, t
     except FileNotFoundError:
         return StartResult(error="Ollama is not installed (https://ollama.com/download)")
     return _started(
-        "Ollama", p, OLLAMA_LOG, lambda: None if up() else "", timeout or OLLAMA_START_TIMEOUT_S, stop, tick
+        "Ollama",
+        p,
+        OLLAMA_LOG,
+        lambda: None if translation_up(cfg, backend) else "",
+        timeout or OLLAMA_START_TIMEOUT_S,
+        stop,
+        tick,
     )

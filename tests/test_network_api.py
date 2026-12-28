@@ -127,7 +127,7 @@ class TestDiscoverServers:
 
         def check(host, port, path="/health"):
             calls.append((host, port, path))
-            return {"up": (port, path) in up, "data": {}}
+            return {"up": (port, path) in up, "data": {"data": []}, "code": 404}
 
         monkeypatch.setattr(net, "check_server", check)
         return net.discover_servers(cfg, net_backends()), calls

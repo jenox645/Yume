@@ -1820,6 +1820,8 @@ test('popup: an online translator says where the text goes, and what is wrong wh
   const svc = { ok: true };
   assert.equal(ctx.statusHint({ status: 'ready' }, true, svc, false, down.hint), 'It refused the API key.');
   assert.match(ctx.statusHint({ status: 'ready' }, true, svc, false, undefined), /Translation server/);
+  const silent = { ok: true, state: 'running', message: "The translator's port 5000 is held by node.exe" };
+  assert.equal(ctx.statusHint({ status: 'ready' }, true, silent, false, undefined), silent.message);
 });
 
 test('item 12: Timing shows direction hint and updates aria-valuetext in plain seconds', async () => {

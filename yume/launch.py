@@ -204,6 +204,8 @@ def _report(result: servers.StartResult, spin: Spinner, slow_msg: list[str]) -> 
     """Show how starting a server went. False = stop launching (after a pause)."""
     if result.ok:
         spin.finish("ok")
+        if result.notice:
+            warn(result.notice)
         return True
     if result.timed_out:  # a large model can take longer: keep going
         spin.finish("timeout")
@@ -274,7 +276,11 @@ def _start_llamacpp(cfg: dict, procs: servers.Processes, bi: dict, env: dict) ->
     need). False = launching cannot go on."""
     from yume import llama_server
 
-    if check_translation_server(cfg["translation_host"], cfg["translation_port"], bi)["up"]:
+    st = check_translation_server(cfg["translation_host"], cfg["translation_port"], bi)
+    if st["up"] and st["data"].get("status") == "silent":  # nothing to install or free: ask it again
+        spin = Spinner("Translator", f"waiting for an answer on port {cfg['translation_port']}", expected=10)
+        return _report(servers.start_llamacpp(cfg, bi, procs, env, tick=spin.tick), spin, [])
+    if st["up"]:
         success("llama.cpp server already running!")
         return True
     gp = _pick_gguf(cfg)
@@ -321,9 +327,11 @@ def _start_ollama(cfg: dict, procs: servers.Processes, env: dict) -> bool:
 
     r = servers.start_ollama(cfg, procs, env)
     if r.already_running:
-        success("Ollama already running")
+        (warn if r.notice else success)(r.notice or "Ollama already running")
     elif not r.ok and not r.timed_out:
         error(r.error)
+        for line in r.diagnosis:
+            info(line)
         info(f"Or switch to the llama.cpp backend in: {C.CYAN}python pocket_yume.py settings{C.RESET}")
         pause()
         return False

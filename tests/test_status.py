@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import yume.network  # noqa: E402
 import yume.status as status  # noqa: E402
 import yume.ports as ports  # noqa: E402
 
@@ -78,9 +79,12 @@ def test_servers_fall_back_to_the_openai_path():
 
     def check(host, port, path):
         paths.append((port, path))
-        return {"up": path == "/v1/models", "data": {}}
+        return {"up": path == "/v1/models", "data": {"data": []}, "code": 404}
 
-    with patch.object(status, "check_server", check):
+    with (
+        patch.object(yume.network, "check_server", check),
+        patch.object(status, "check_server", lambda *a: {"up": False}),
+    ):
         rows = table_rows(status._status_servers, {**CFG, "translation_backend": "ollama"})
     assert (5000, "/api/tags") in paths and (5000, "/v1/models") in paths
     assert "stopped" in rows[0][2] and "running" in rows[1][2] and rows[1][0] == "Ollama"
