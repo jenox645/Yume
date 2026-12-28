@@ -51,7 +51,9 @@ def test_a_mix_preview_does_not_stand_in_for_a_song_vocals(monkeypatch):
     assert job.region_state == ["done"]
     job.set_regions([(0.0, 30.0), (30.0, 60.0)], {})
     assert job.region_state == ["pending", "pending"]
-    assert all(s["hidden"] for s in job.segments.values())  # dropped, not doubled by the vocals
+    assert [s["text"] for s in job.snapshot()["segments"]] == ["from the mix"]  # until the vocals are heard
+    job.add_region(0, [{"start": 1.0, "end": 2.0, "text": "from the vocals", "confidence": -0.2, "whole": False}])
+    assert [s["text"] for s in job.snapshot()["segments"]] == ["from the vocals"]  # not doubled
 
 
 def test_a_talk_keeps_its_preview():

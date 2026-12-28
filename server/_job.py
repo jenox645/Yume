@@ -176,6 +176,7 @@ class Job:
             self.segments[seg["id"]] = seg
             self._touch(seg)
         self.region_state[idx] = "done"
+        self._retire(region)
         dropped += self._hide_boundary_fragments(idx)
         if dropped:
             with _state.stats_lock:
@@ -235,7 +236,7 @@ class Job:
     def _shown(self, idx):
         """Region idx's visible lines, by start."""
         region = self.regions[idx]
-        lines = (s for s in self.segments.values() if s["region"] == region and not s["hidden"])
+        lines = (s for s in self.segments.values() if s["region"] == region and not s["hidden"] and not s["orphan"])
         return sorted(lines, key=lambda s: s["start"])
 
     def _update_status(self):
@@ -256,8 +257,13 @@ class Job:
         return [
             s
             for s in self.segments.values()
-            if not s["hidden"] and (s["translation"] is None or (s["romaji"] is None and self.romanize))
+            if not s["hidden"]
+            and (s["translation"] is None or (s["romaji"] is None and self.romanize))
+            and (not s.get("orphan") or self._near(s))  # a stand-in that is not played soon is heard again first
         ]
+
+    def _near(self, seg):
+        return seg["start"] < self.playhead + NEAR_S and seg["end"] >= self.playhead
 
     def llm_batch(self):
         """The next LLM work for this job: ("translate" | "romanize", lines), or (None, [])."""
@@ -272,7 +278,7 @@ class Job:
         # Lines due within NEAR_S, and the very first lines of a job, go in a
         # small batch so they are ready in seconds; the rest goes in full
         # batches (10 lines take ~25 s on a CPU-only llama.cpp)
-        near = [s for s in need_tr if s["start"] < self.playhead + NEAR_S and s["end"] >= self.playhead]
+        near = [s for s in need_tr if self._near(s)]
         first = not any(s["translation"] for s in self.segments.values())
         return (near or need_tr)[:NEAR_BATCH] if near or first else need_tr[:BATCH_SIZE]
 
@@ -319,8 +325,8 @@ class Job:
     def set_regions(self, regions, cached):
         """Install the region plan. Regions already done in this job (a stream
         preview shown before the plan existed) are kept; regions present in
-        `cached` are loaded; segments from regions the plan no longer has are
-        hidden so the client drops them."""
+        `cached` are loaded; segments from regions the plan no longer has stand
+        in until the plan's own have been heard there (_retire)."""
         done_before = {r for r, st in zip(self.regions, self.region_state) if st == "done"}
         # A preview comes from the mix: a job on the vocals hears that region again
         replaced = self.preview_region if self.isolate else None
@@ -328,17 +334,32 @@ class Job:
         self.regions = [tuple(r) for r in regions]
         self.region_state = ["pending"] * len(self.regions)
         for seg in self.segments.values():
-            if (seg["region"] not in self.regions or seg["region"] == replaced) and not seg["orphan"]:
+            if seg["region"] not in self.regions or seg["region"] == replaced:
                 seg["orphan"] = True
-                seg["hidden"] = True
-                self._touch(seg)
         for i, r in enumerate(self.regions):
             if r in done_before:
                 self.region_state[i] = "done"
+                self._retire(r)
             elif r in cached:
                 self.add_region(i, cached[r])
         self.status = "transcribing"
         self._update_status()
+
+    def _retire(self, region):
+        """This region has been heard: the replaced lines standing in for it go, and one
+        that only reaches into it is cut there. They used to go as the plan arrived: the
+        line on screen vanished, for as long as Whisper took to hear it again."""
+        start, end = region
+        for seg in self.segments.values():
+            if not seg["orphan"] or seg["hidden"] or seg["end"] <= start or seg["start"] >= end:
+                continue
+            if start <= (seg["start"] + seg["end"]) / 2 < end:
+                seg["hidden"] = True
+            elif seg["start"] < start:
+                seg["end"] = start
+            else:
+                seg["start"] = end
+            self._touch(seg)
 
     def show_preview(self, raw, start=0.0):
         """Show the stream preview before the region plan exists: install a

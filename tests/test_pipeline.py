@@ -248,10 +248,63 @@ def test_stream_preview_covers_a_region_0_cut_before_30s(pipeline):
         job.set_regions([(0.0, 21.5), (21.5, 47.0)], {})
         pipeline.jobs._adopt_preview(job)
         shown = [s for s in job.segments.values() if not s["hidden"]]
-        assert [s["text"] for s in shown] == ["最初の行"]
+        assert [s["text"] for s in shown] == ["半分の行", "最初の行"]  # the second until its region is heard
         assert job.region_state == ["done", "pending"]
+        job.add_region(1, [_raw(23.5, 33.0, "半分ではない行")])
+        assert [s["text"] for s in job.segments.values() if not s["hidden"]] == ["最初の行", "半分ではない行"]
     # and it is cached under the plan's region only
     assert set(_state.store.get_transcripts("pv", "ja", job.model)) == {(0.0, 21.5)}
+
+
+def _song_past_its_plan(pipeline, regions, playhead):
+    """A song's preview on screen as its region plan arrives: its vocals are heard again from here."""
+    job = _job.Job(("song", "ja", "English"), {**PARAMS, "playhead": playhead})
+    job.isolate = True
+    with job.lock:
+        job.show_preview([_raw(1.0, 5.0, "最初の行"), _raw(16.0, 27.0, "長い行"), _raw(27.0, 30.0, "次の行")])
+        job.set_regions(regions, {})
+    return job
+
+
+def _lines(job):
+    return [(s["start"], s["end"], s["text"]) for s in job.snapshot()["segments"]]
+
+
+def test_preview_lines_stay_until_the_plan_has_heard_their_moment(pipeline):
+    # The line on screen vanished as a song's vocals were ready, and the window said
+    # "Transcribing..." until its region was heard again: 0.5 s to 2 s without a line
+    job = _song_past_its_plan(pipeline, [(0.0, 24.0), (24.0, 47.0)], playhead=25.0)
+    assert [t for *_, t in _lines(job)] == ["最初の行", "長い行", "次の行"]
+    with job.lock:
+        assert job.next_region(time.time()) == 1  # what is played now comes first
+        job.add_region(1, [_raw(27.5, 31.0, "正しい行")])
+    # Region 0 may never be heard, the viewer is past it: its lines stay, cut where the other begins
+    assert _lines(job) == [(1.0, 5.0, "最初の行"), (16.0, 24.0, "長い行"), (27.5, 31.0, "正しい行")]
+    with job.lock:
+        job.add_region(0, [_raw(1.0, 5.0, "最初の歌")])
+    assert _lines(job) == [(27.5, 31.0, "正しい行"), (1.0, 5.0, "最初の歌")]
+
+
+def test_preview_lines_stay_where_the_region_failed(pipeline):
+    job = _song_past_its_plan(pipeline, [(0.0, 30.0)], playhead=2.0)
+    with job.lock:
+        job.region_state[0] = "failed"
+        job._update_status()
+    assert len(_lines(job)) == 3
+
+
+def test_a_blacklisted_preview_line_goes_while_it_stands_in(pipeline, monkeypatch):
+    job = _song_past_its_plan(pipeline, [(0.0, 24.0), (24.0, 47.0)], playhead=25.0)
+    with pipeline.jobs.lock:
+        pipeline.jobs.jobs[job.id] = job
+    monkeypatch.setattr("_jobs.is_unwanted", lambda text: text == "長い行")
+    pipeline.jobs.refilter()
+    assert [t for *_, t in _lines(job)] == ["最初の行", "次の行"]
+
+
+def test_only_the_preview_lines_about_to_play_are_translated(pipeline):
+    job = _song_past_its_plan(pipeline, [(0.0, 24.0), (24.0, 47.0)], playhead=25.0)
+    assert [s["text"] for s in job.llm_batch()[1]] == ["長い行", "次の行"]  # the first is heard again if it is played
 
 
 def test_enable_again_retries_failed_regions(pipeline):

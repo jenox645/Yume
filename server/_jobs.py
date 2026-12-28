@@ -129,7 +129,10 @@ class JobManager:
             with job.lock:
                 newly_hidden = set()
                 for seg in job.segments.values():
-                    if seg["orphan"]:
+                    if seg["orphan"]:  # replaced: gone, or standing in until its moment is heard again
+                        if not seg["hidden"] and is_unwanted(seg["text"]):
+                            seg["hidden"] = True
+                            job._touch(seg)
                         continue
                     hidden = seg["loop"] or seg["filler"] or is_unwanted(seg["text"])
                     if hidden != seg["hidden"]:
@@ -556,8 +559,7 @@ class JobManager:
         if not job.language or _state.device == "cpu":
             return
         with job.lock:
-            region = job.regions[idx]
-            lines = [dict(s) for s in job.segments.values() if s["region"] == region and not s["hidden"]]
+            lines = [dict(s) for s in job._shown(idx)]
         try:
             times = _align.word_times(heard, at, lines, job.language)
         except Exception as e:

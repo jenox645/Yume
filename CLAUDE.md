@@ -44,12 +44,12 @@ On Windows `pytest` needs no special flags (the server no longer rebinds stdout 
 ```bash
 npm install                    # ESLint, Playwright
 npx eslint extension/ tests/js/ tests/e2e/  # Lint JS
-npm test                       # node --test tests/js/extension.test.mjs (VM-evaluated extension scripts)
+npm test                       # node --test tests/js/*.test.mjs (VM-evaluated extension scripts, the playback judge)
 npx playwright install chromium  # once, for the browser test
 npm run e2e                    # the real extension in a browser against the real server code (fake Whisper/LLM/download)
 ```
 
-`node tests/e2e/stress.mjs <out-dir> <lang> <ids...>` is the stress test with everything real (GPU, YouTube audio, LLM): changing videos, skipping, changing languages and models mid-play, blacklist, restarts. It checks that no line or translation bleeds between videos or languages. Back up `config/` first: it edits the config and clears the blacklist.
+`node tests/e2e/stress.mjs <out-dir> <lang> <ids...>` is the stress test with everything real (GPU, YouTube audio, LLM): changing videos, skipping, changing languages and models mid-play, blacklist, restarts. It checks that no line or translation bleeds between videos or languages, and (`tests/e2e/timeline.mjs`, ten samples a second) that every line due is shown to its end with its own translation. Run it in a worktree with a config of its own: it edits the config, clears the blacklist and the cache, and starts and stops Yume.
 
 `python tests/gold/gold.py find|fetch|run <variants>|score` scores Whisper settings against captions and lyrics written by people (GPU, data outside git in `tests/gold/data/`). Anything that changes subtitle text is decided here first; `tests/gold/RESULTS.md` holds what was measured. `tests/gold/mt.py` does the same for translators.
 

@@ -1,7 +1,7 @@
 {
   "private": true,
   "scripts": {
-    "test": "node --test tests/js/extension.test.mjs",
+    "test": "node --test tests/js/extension.test.mjs tests/js/timeline.test.mjs",
     "lint": "eslint extension/ tests/js/ tests/e2e/",
     "lint:firefox": "node tests/js/lint-firefox.mjs",
     "a11y": "node --test tests/e2e/popup.a11y.mjs",

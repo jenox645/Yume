@@ -7,6 +7,7 @@
 - **A talk you already watched opens at once:** with vocal isolation on, a finished talk under 10 minutes was downloaded again at every visit, to find out again that nobody sings in it. Yume now remembers the site's category.
 - **Starting in the middle of a video without a graphics card:** Whisper spent about 20 s on a preview whose lines were then dropped. It now goes straight to the lines you need.
 - **Songs start showing lines sooner when YouTube refuses the preview:** now and then it turns one download down and takes the next. The preview now asks once more, and the log says why it failed.
+- **No gap when the full audio takes over:** on a song, the line on screen vanished for a moment when its separated vocals were ready. The first lines now stay until their part has been heard again.
 - **Linux clocks:** when the clock was put right after Yume had started (a PC that also runs Windows, a board without a battery), Stop did nothing and Start could run Yume twice.
 - **Your own translation server can ask for a key:** Settings → Translation settings → API key. It is sent only to that server, the terminal shows its last 4 characters, and logs never have it. A thinking model on a custom server is asked not to think, which left the subtitles empty.
 - **Exported settings leave out your translation API key.** Importing them keeps the key already on that PC.

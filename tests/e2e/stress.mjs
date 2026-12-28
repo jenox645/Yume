@@ -8,6 +8,8 @@
 //      `rapid-new-videos`, which needs them not yet in the cache.
 //      HEADED=1 shows the browser; BROWSER=<path>, default Brave (see live.mjs);
 //      ONLY=name,name runs some scenarios.
+//      It starts and stops the Yume of this checkout and clears its cache: run it in
+//      a worktree with a config of its own, never where your own subtitles are kept.
 //
 // YouTube's own player stops after ~45 s in an automated, signed-out browser, so
 // the videos play on a stand-in page: it changes the URL without loading a page,
@@ -20,12 +22,14 @@
 
 /* global location, URLSearchParams, window -- inside page.evaluate() */
 
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+
+import { judge, misplaced, record } from './timeline.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const LOG = path.join(ROOT, 'logs', 'whisper_server.log');
@@ -73,7 +77,8 @@ async function overlay(tab = page) {
     if (classes.includes('subtitle-window')) out.windows++;
     const cls = classes.find((c) => /^(subtitle-(original|english|romaji|notice|status)|chunk-badge)$/.test(c));
     if (cls) {
-      const text = (n.children || []).filter((c) => c.nodeType === 3).map((c) => c.nodeValue).join('');
+      const texts = (m) => (m.nodeType === 3 ? m.nodeValue : (m.children || []).map(texts).join(''));  // karaoke: words in spans
+      const text = texts(n);
       out[cls.replace('subtitle-', '').replace('chunk-', '')] = /display:\s*none/.test(attr('style')) ? '' : text;
     }
     for (const c of [...(n.children || []), ...(n.shadowRoots || []), ...(n.contentDocument ? [n.contentDocument] : [])]) walk(c);
@@ -105,7 +110,7 @@ function silentWav(seconds) {
 function loadVideos() {
   const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PATH: `${path.join(ROOT, 'tools')}${path.delimiter}${process.env.PATH}` };
   for (const id of ids) {
-    const out = execFileSync('yt-dlp', ['--no-warnings', '--skip-download', '--print', '%(duration)s|%(title)s', '--', `https://www.youtube.com/watch?v=${id}`], { encoding: 'utf8', env });
+    const out = execFileSync('yt-dlp', ['--no-warnings', '--encoding', 'utf-8', '--skip-download', '--print', '%(duration)s|%(title)s', '--', `https://www.youtube.com/watch?v=${id}`], { encoding: 'utf8', env });
     const [duration, ...title] = out.trim().split('|');
     videos[id] = { duration: Number(duration), title: title.join('|').replace(/[<&"\\]/g, ' '), wav: silentWav(Number(duration)) };
     console.log(`${id}: ${duration} s, ${videos[id].title.slice(0, 60)}`);
@@ -175,9 +180,11 @@ let target = 'English';
 const LONG_ENOUGH = 18;
 const SCRIPT = { Japanese: /[぀-ヿ一-鿿]/, Arabic: /[؀-ۿ]/, English: /^[^Ѐ-ӿ぀-鿿؀-ۿ]*$/, French: /^[^Ѐ-ӿ぀-鿿؀-ۿ]*$/ };
 
+const told = new Set();
 function ledger(map, text, owner, what) {
-  if (!text || text.length < LONG_ENOUGH) return;
+  if (!text || text.length < LONG_ENOUGH || told.has(text)) return;
   const was = map.get(text);
+  if (was && was !== owner) told.add(text);
   if (was && was !== owner) problem(`bleeding: ${what} "${text.slice(0, 50)}" seen under ${was}, now under ${owner}`);
   map.set(text, was || owner);
 }
@@ -253,6 +260,230 @@ async function enable(expect = true) {
 
 async function active() {
   return (await toTab({ action: 'GET_STATUS' })).active;
+}
+
+// ── recorded playback (timeline.mjs) ──────────────────────────────────────────
+
+const worlds = new WeakMap();  // page -> evaluate in the extension's world there
+const recordings = [];
+const pairs = new Map();       // lines whose translation is checked at the end
+const VIDEO_LANG = { ja: 'Japanese', ko: 'Korean', zh: 'Chinese', ru: 'Russian', ar: 'Arabic' }[lang];
+
+async function until(check, seconds, every = 150) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < seconds * 1000) {
+    const r = await check();
+    if (r) return r;
+    await sleep(every);
+  }
+  return null;
+}
+
+async function openRecorded(id) {
+  await harvest();
+  if (page) await page.close();
+  page = await openStandin(id);
+  const cdp = await context.newCDPSession(page);
+  const contexts = new Set();
+  cdp.on('Runtime.executionContextCreated', ({ context: c }) => { if (/^chrome-extension/.test(c.origin)) contexts.add(c.id); });
+  cdp.on('Runtime.executionContextDestroyed', ({ executionContextId }) => contexts.delete(executionContextId));
+  await cdp.send('Runtime.enable');
+  const run = async (expression) => {
+    for (const contextId of contexts) {
+      const r = await cdp.send('Runtime.evaluate', { expression, contextId, returnByValue: true }).catch(() => null);
+      if (r && !r.exceptionDetails && r.result.value) return r.result.value;
+    }
+    return null;
+  };
+  worlds.set(page, run);
+  if (!await until(() => run(`(${record})()`), 15)) throw new Error('the recorder found no extension on the page');
+}
+
+const now = async () => (await worlds.get(page)('globalThis.__yumeRecord?.samples.at(-1)')) || { message: '', original: '', english: '' };
+
+let parts = 0;
+async function harvest() {
+  const label = `${scenario}${parts++ ? `-${parts}` : ''}`;
+  const run = page && worlds.get(page);
+  if (!run) return;
+  worlds.delete(page);
+  const rec = run && !page.isClosed() ? await run('globalThis.__yumeRecord').catch(() => null) : null;
+  if (!rec) return;
+  writeFileSync(path.join(outDir, `${label}.json`), JSON.stringify(rec));
+  for (const [i, s] of rec.samples.entries()) {
+    if (!s.job || s.job !== rec.samples[i - 12]?.job) continue;  // the window changes over
+    ledger(seen.byVideo, s.original, s.video, 'line');
+    if (s.target) ledger(seen.byVideo, s.english, s.video, 'translation');
+    if (s.target) ledger(seen.byTarget, s.english, s.target, 'translation');
+  }
+  const { problems: found, corrected, shown } = judge(rec);
+  for (const c of corrected) note(`${c} ended early: the full audio says something else there`);
+  for (const p of found) problem(p);
+  const waited = shown.filter((s) => s.waited > 0).map((s) => s.waited / 1000);
+  const never = shown.filter((s) => s.waited === null && !s.hidden).length;
+  recordings.push({ label, seconds: Math.round(rec.samples.length / 10), shown: shown.length, waited: waited.length, never });
+  note(`${shown.length} lines on screen: ${shown.length - waited.length - never} came translated, ${waited.length} waited ` +
+    `(longest ${Math.max(0, ...waited).toFixed(1)} s), ${never} left before their translation (first lines, or skipped)`);
+}
+
+async function shows(id, what, limit) {
+  const ok = (s) => s.video === id && s.job && (what === 'translation' ? s.english : s.original);
+  const t0 = Date.now();
+  const s = what === 'any line known'
+    ? await until(async () => (await worlds.get(page)('globalThis.__yumeRecord.cues.length')) > 0, limit)
+    : await until(async () => { const n = await now(); return ok(n) && n; }, limit, 100);
+  if (s) note(`${id}: ${what} after ${((Date.now() - t0) / 1000).toFixed(1)} s${s.t ? `, at ${s.t.toFixed(0)} s, ${s.english ? 'translated' : 'not translated yet'}` : ''}`);
+  return s;
+}
+
+// The server and the page agree on every line, and none is left without a translation
+async function settle(id, everyLine = false) {
+  const open = (job, t) => job.segments.filter((s) => s.text && !s.translation && (everyLine || (s.end > t - 5 && s.start < t + 25)));
+  let job, s;
+  const calm = await until(async () => {
+    s = await now();
+    const r = s.job && await server('GET', `/jobs/${s.job}`);
+    job = r?.ok ? r.data : null;
+    return job?.segments.length && !open(job, s.t).length;
+  }, everyLine ? 120 : 45, 1000);
+  if (!job) { problem(`${id}: no job to check at the end`); return; }
+  if (!calm) problem(`${id}: ${open(job, s.t).length} lines still without a translation, the first at ${open(job, s.t)[0]?.start} s (${job.status}, notice "${job.notice}")`);
+  if (job.status === 'error' || job.progress.regions_failed) problem(`${id}: ${job.status} ${job.error}, ${job.progress.regions_failed} regions failed`);
+  await sleep(1500);
+  const lines = job.segments.filter((x) => !x.hidden).sort((a, b) => a.start - b.start);
+  const mine = JSON.parse(await worlds.get(page)(`(() => {
+    const at = new Map();
+    for (const c of globalThis.__yumeRecord.cues) if (c.job === '${job.id}') { if (c.gone) at.delete(c.id); else at.set(c.id, c); }
+    return JSON.stringify([...at.values()]);
+  })()`));
+  for (const x of lines) {
+    const m = mine.find((c) => c.id === x.id);
+    if (!m || m.text !== x.text.trim() || (x.translation && m.translation !== x.translation.trim())) {
+      problem(`${id}: the page has "${m?.text} / ${m?.translation}" for line ${x.id}, the server "${x.text} / ${x.translation}"`);
+    }
+  }
+  if (target === 'English') lines.forEach((x, i) => pairs.set(`${id} ${x.start} ${x.translation}`, { id, i, start: x.start, text: x.text, translation: x.translation, all: lines }));
+  const twice = lines.filter((x, i) => i && x.text === lines[i - 1].text && x.start < lines[i - 1].end - 0.05);
+  if (twice.length) problem(`${id}: ${twice.length} lines are there twice, the first at ${twice[0].start} s`);
+  note(`${id}: ${lines.length} lines, ${lines.filter((x) => x.translation).length} translated, ${job.status}`);
+}
+
+// Every translation given, against the same line translated alone
+async function checkPairs() {
+  scenario = 'translations-belong-to-their-lines';
+  const alone = new Map();
+  const ask = async (text) => {
+    if (alone.has(text)) return;
+    const r = await globalThis.fetch('http://127.0.0.1:5000/v1/chat/completions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ temperature: 0, max_tokens: 120, messages: [{ role: 'user', content: `Translate this ${VIDEO_LANG} subtitle line into English. Answer with the translation only.\n\n${text}` }] }),
+    }).then((x) => x.json(), () => null);
+    alone.set(text, r?.choices?.[0]?.message?.content?.trim() || '');
+  };
+  let wrong = 0;
+  const seenLines = new Set();
+  for (const p of pairs.values()) {
+    const near = p.all.slice(Math.max(0, p.i - 2), p.i + 3);
+    for (const l of near) await ask(l.text);
+    const found = misplaced(near.map((l) => ({ text: l.text, translation: l === p.all[p.i] ? p.translation : '', alone: alone.get(l.text) })));
+    seenLines.add(`${p.id} ${p.start}`);
+    if (found.length) { wrong++; problem(`${p.id} at ${p.start} s: "${p.text}" has "${p.translation}", alone it is "${alone.get(p.text)}"`); }
+  }
+  note(`${pairs.size} translations of ${seenLines.size} lines compared with the line translated alone: ${wrong} look like a neighbour's`);
+}
+
+// ── Yume itself, started and stopped as the popup does ────────────────────────
+
+const PY = process.env.PYTHON || 'python';
+
+// One message to this checkout's native helper. The browser's own registration may
+// point at another copy of Yume, with the user's settings: it must never be started here.
+const helper = (msg) => new Promise((resolve) => {
+  const child = spawn(PY, ['-m', 'yume.native_host'], { cwd: ROOT, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const out = [];
+  child.stdout.on('data', (d) => out.push(d));
+  child.on('close', () => { try { resolve(JSON.parse(Buffer.concat(out).subarray(4).toString('utf8'))); } catch { resolve(null); } });
+  const body = Buffer.from(JSON.stringify(msg));
+  const head = Buffer.alloc(4);
+  head.writeUInt32LE(body.length);
+  child.stdin.end(Buffer.concat([head, body]));
+});
+
+let bridging = true;
+async function bridgeHelper() {
+  const patch = () => {
+    if (globalThis.__helperQueue) return;
+    globalThis.__helperQueue = [];
+    globalThis.__helperReplies = {};
+    chrome.runtime.sendNativeMessage = (_host, msg, cb) => {
+      const id = String(Math.random());
+      globalThis.__helperReplies[id] = cb;
+      globalThis.__helperQueue.push({ id, msg });
+    };
+  };
+  await worker.evaluate(patch);
+  while (bridging) {
+    const asked = await worker.evaluate(() => globalThis.__helperQueue.splice(0)).catch(() => []);
+    for (const { id, msg } of asked) {
+      helper(msg).then((reply) => worker.evaluate(([id, reply]) => {
+        globalThis.__helperReplies[id]?.(reply);
+        delete globalThis.__helperReplies[id];
+      }, [id, reply])).catch(() => {});
+    }
+    await sleep(100);
+  }
+}
+
+const health = () => globalThis.fetch('http://127.0.0.1:5001/health').then((r) => r.json(), () => null);
+
+function listener(port) {
+  const m = execFileSync('netstat', ['-ano'], { encoding: 'utf8' }).split('\n')
+    .find((l) => l.includes('LISTENING') && l.includes(`:${port} `));
+  return m ? Number(m.trim().split(/\s+/).at(-1)) : 0;
+}
+
+// Yume's own processes: started from this checkout, or its downloads
+function yumeProcesses() {
+  if (process.platform !== 'win32') return [];
+  const out = execFileSync('powershell', ['-NoProfile', '-Command',
+    'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(python|llama-server|yt-dlp|ffmpeg|deno)" } | ForEach-Object { "$($_.ProcessId)|$($_.Name)|$($_.CommandLine)|$($_.ExecutablePath)" }'], { encoding: 'utf8' });
+  return out.split(/\r?\n/).filter((l) => (l.toLowerCase().includes(ROOT.toLowerCase()) || /pocket_yume|faster_whisper_server|^\d+\|(yt-dlp|ffmpeg|deno)/.test(l))
+    && !/native_host/.test(l) && !processesBefore.has(l.split('|')[0]));
+}
+let processesBefore = new Set();
+
+const DB = path.join(ROOT, 'config', 'yume_cache.db');
+async function stopYume({ fresh: clean = false } = {}) {
+  await helper({ cmd: 'stop' });
+  const left = await until(() => !yumeProcesses().length, 20, 500) ? [] : yumeProcesses();
+  if (left.length) problem(`left running after a stop: ${left.map((l) => l.slice(0, 120)).join('; ')}`);
+  for (const port of [5000, 5001]) if (listener(port)) problem(`port ${port} is still taken after a stop`);
+  if (clean) for (const f of ['', '-wal', '-shm']) rmSync(DB + f, { force: true });
+}
+
+const clearCache = async () => {
+  if (!(await health())) { await helper({ cmd: 'start' }); await until(async () => (await health())?.status === 'ready', 90); }
+  const r = await server('POST', '/cache/clear');
+  if (!r.ok) problem(`could not clear the cache: ${JSON.stringify(r).slice(0, 100)}`);
+};
+
+// A video Yume knows nothing of, at its first line; its translation is on the way
+async function fresh(id, t = 0) {
+  await clearCache();
+  await openRecorded(id);
+  if (t) await seek(t);
+  await enable();
+  if (!await shows(id, 'line', 120)) problem(`no line on ${id}`);
+}
+
+async function coldStart(id) {
+  await stopYume({ fresh: true });
+  await openRecorded(id);
+  await enable();  // through the helper: one-click start
+  if (!await shows(id, 'line', 120)) problem(`no line on ${id}`);
+  if (!await shows(id, 'translation', 40)) problem(`no translation on ${id}`);
+  await sleep(45000);
+  await settle(id);
 }
 
 // ── scenarios ─────────────────────────────────────────────────────────────────
@@ -702,6 +933,31 @@ const scenarios = {
     await server('POST', '/blacklist/remove', { text: 'yume stress test item' });
   },
 
+  // ── while the first lines are being translated ──────────────────────────────
+  // Everything below plays videos nothing is cached of, recorded ten times a
+  // second, and judged line by line (timeline.mjs).
+
+  async 'cold-start-song'() { if (D) await coldStart(D); },
+
+  async 'switch-while-translating'() {
+    await fresh(A);
+    const order = [D, B, E, C].filter(Boolean);
+    for (const id of order) {
+      await sleep(150);  // the first line is up, its translation on the way
+      await go(id);
+      await sleep(1000);
+      if (!await shows(id, 'line', 120)) problem(`no line on ${id}`);
+    }
+    // Back to what was left half done
+    for (const id of [A, D || B]) {
+      await go(id);
+      await sleep(1000);
+      if (!await shows(id, 'translation', 60)) problem(`no translation back on ${id}`);
+    }
+    await sleep(20000);
+    await settle(D || B);
+  },
+
   async 'real-youtube'() {
     const tab = await context.newPage();
     await tab.goto(`https://www.youtube.com/watch?v=${B}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -758,10 +1014,14 @@ try {
   worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   for (const p of context.pages().slice(1)) await p.close();
   for (let i = 0; i < 40 && !(await worker.evaluate(async () => !!(await chrome.storage.local.get('settings')).settings)); i++) await sleep(250);
+  processesBefore = new Set(yumeProcesses().map((l) => l.split('|')[0]));
+  if (await health()) throw new Error('something already answers on port 5001: stop it first');
+  bridgeHelper();
   await setSettings({ sourceLanguage: lang, targetLanguage: 'English', showRomaji: false, showEnglish: true, timingOffset: 0 });
   for (const [name, run] of Object.entries(scenarios)) {
     if (only && !only.includes(name)) continue;
     scenario = name;
+    parts = 0;
     console.log(`\n=== ${name}`);
     const before = problems.length;
     const t0 = Date.now();
@@ -770,9 +1030,14 @@ try {
     } catch (e) {
       problem(`scenario crashed: ${String(e).slice(0, 200)}`);
     }
+    await harvest().catch((e) => problem(`no recording: ${String(e).slice(0, 160)}`));
     results.push({ name, seconds: Math.round((Date.now() - t0) / 1000), problems: problems.length - before });
   }
+  if (pairs.size && await health()) await checkPairs();
+  scenario = 'the-end';
+  await stopYume();
 } finally {
+  bridging = false;
   await context.close().catch(() => {});
 }
 
@@ -780,7 +1045,7 @@ const added = logLines().slice(logStart);
 const tracebacks = added.filter((l) => /Traceback/.test(l)).length;
 const failed = added.filter((l) => /\bfailed\b/i.test(l) && !/Could not fetch|ffmpeg failed|ffmpeg also/.test(l));
 const report = {
-  results, problems, notes, tracebacks,
+  results, problems, notes, recordings, tracebacks,
   linesLedger: seen.byVideo.size, translationsLedger: seen.byTarget.size,
   downloads: added.filter((l) => /Downloading audio/.test(l)).length,
   loggedFailures: failed.slice(0, 20).map((l) => l.slice(0, 160)),

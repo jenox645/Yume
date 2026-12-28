@@ -68,7 +68,7 @@ from a content script and an MV3 service worker; see "Why server-side" below.)
      the mix. (Separating Yume's 16 kHz mono instead made transcription worse.)
    - **Plan regions** (`_regions.plan_regions`): region 0 ends at the quietest
      point in [20, 30] s (the stream preview covers it; its lines after the cut
-     are left to region 1), then a cut every ~26 s at the quietest point from
+     are left to region 1, and stay on screen until it is heard), then a cut every ~26 s at the quietest point from
      6 s before to 4 s after it. Regions are exclusive — no overlap.
      Lines are kept inside their region (Whisper stamps lines up to the end of
      its 30 s window, past the audio it was given).
