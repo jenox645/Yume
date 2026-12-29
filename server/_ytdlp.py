@@ -7,7 +7,9 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -71,15 +73,55 @@ def bundled_ytdlp():
     return str(exe) if exe.exists() else None
 
 
+# ── Running it, and replacing it while nothing does ──────────────────────────
+
+_free = threading.Condition()
+_users = 0
+
+
+@contextmanager
+def in_use():
+    """Around every run of yt-dlp, from its start to its end. It unpacks itself from
+    its own file, so one that is replaced meanwhile fails ("failed to open archive file!")."""
+    global _users
+    with _free:
+        _users += 1
+    try:
+        yield
+    finally:
+        with _free:
+            _users -= 1
+            _free.notify_all()
+
+
+def swap_in(new, exe, patience):
+    """Put `new` in the place of `exe` once no run of it is left; runs never wait for
+    this. OSError if it stays in use for `patience` seconds."""
+    give_up = time.monotonic() + patience
+    with _free:
+        while True:
+            late = time.monotonic() >= give_up
+            if not _users:
+                try:
+                    os.replace(new, exe)
+                    return
+                except PermissionError:  # Windows: the child of a stopped run is still ending
+                    if late:
+                        raise
+            elif late:
+                raise TimeoutError("yt-dlp was in use the whole time")
+            _free.wait(min(0.5, patience))
+
+
 def check_ytdlp():
     """Check if yt-dlp is available (cached for 60 s)."""
     now = time.time()
     if _ytdlp_cache["available"] is not None and now - _ytdlp_cache["checked_at"] < 60:
         return _ytdlp_cache["available"]
     try:
-        result = subprocess.run(
-            ytdlp_cmd() + ["--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10
-        )
+        cmd = [*ytdlp_cmd(), "--version"]
+        with in_use():
+            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         available = result.returncode == 0
     except Exception:
         available = False

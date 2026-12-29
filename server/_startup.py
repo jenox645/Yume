@@ -69,7 +69,57 @@ def shutdown_handler(signum, frame):
             os.unlink(_state.TOKEN_FILE)
         except Exception:
             pass
+    if sys.platform != "win32":  # Windows: end_downloads_with_server
+        try:
+            subprocess.run(["pkill", "-TERM", "-P", str(os.getpid())], timeout=5)  # nosec B603 B607 — our children
+        except (OSError, subprocess.SubprocessError):
+            pass
     sys.exit(0)
+
+
+def end_downloads_with_server():
+    """Windows: yt-dlp, ffmpeg and the other helpers end when this server does, however
+    it ends. They used to go on for the length of the download, into a temp folder that
+    nobody reads any more. Elsewhere shutdown_handler ends them.
+
+    The way Windows has for it is a job object: it ends every process in it once its
+    last handle is closed, and only this process holds one."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+            ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    extended_limits, kill_on_close = 9, 0x2000
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job = k.CreateJobObjectW(None, None)  # never closed: Windows does, when this process ends
+    limits = Limits(LimitFlags=kill_on_close)
+    if not (
+        job
+        and k.SetInformationJobObject(job, extended_limits, ctypes.byref(limits), ctypes.sizeof(limits))
+        and k.AssignProcessToJobObject(job, k.GetCurrentProcess())
+    ):
+        print(f"[Yume] Downloads may outlast this server (Windows error {ctypes.get_last_error()})")
 
 
 def setup_windows_console_handler():
@@ -176,46 +226,39 @@ def print_startup_banner(args):
     print("=" * 70)
 
     # Tool version checks — deferred to background so they don't block model load
-    def _check_tool_versions():
-        results = []
-        try:
-            if not _ytdlp.check_ytdlp():
-                results.append(("yt-dlp", None, ["  WARNING: yt-dlp not found in PATH!"]))
-            else:
-                v = subprocess.run([*_ytdlp.ytdlp_cmd(), "--version"], capture_output=True, text=True, timeout=10)
-                version = v.stdout.strip() or "?"
-                results.append(("yt-dlp", maybe_update_ytdlp(version), None))
-        except Exception as exc:
-            results.append(("yt-dlp", None, [f"  WARNING: yt-dlp check failed: {exc}"]))
-        try:
-            if not shutil.which("ffmpeg"):
-                results.append(
-                    (
-                        "ffmpeg",
-                        None,
-                        [
-                            "  WARNING: ffmpeg not found in PATH!",
-                            "  Audio slicing will fail. Run the setup wizard to install ffmpeg.",
-                        ],
-                    )
-                )
-            else:
-                v = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=10)
-                ffver = v.stdout.split("\n")[0].split(" ")[2] if v.returncode == 0 else "?"
-                results.append(("ffmpeg", ffver, None))
-        except Exception as exc:
-            results.append(("ffmpeg", None, [f"  WARNING: ffmpeg check failed: {exc}"]))
-        for tool, version, warnings in results:
-            if version is not None:
-                print(f"  {tool + ':':18s}{version}")
-            elif warnings:
-                for line in warnings:
-                    print(line)
-
     threading.Thread(target=_check_tool_versions, daemon=True).start()
 
 
+def _check_tool_versions():
+    # ffmpeg first: an update of yt-dlp can wait minutes for a download to end
+    for tool, version in (("ffmpeg", _ffmpeg_version), ("yt-dlp", _ytdlp_version)):
+        try:
+            print(f"  {tool + ':':18s}{version()}")
+        except FileNotFoundError as missing:
+            print(f"  WARNING: {missing}")
+        except Exception as exc:
+            print(f"  WARNING: {tool} check failed: {exc}")
+
+
+def _ffmpeg_version():
+    if not shutil.which("ffmpeg"):
+        raise FileNotFoundError(
+            "ffmpeg not found in PATH!\n  Audio slicing will fail. Run the setup wizard to install ffmpeg."
+        )
+    v = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=10)
+    return v.stdout.split("\n")[0].split(" ")[2] if v.returncode == 0 else "?"
+
+
+def _ytdlp_version():
+    if not _ytdlp.check_ytdlp():
+        raise FileNotFoundError("yt-dlp not found in PATH!")
+    with _ytdlp.in_use():
+        v = subprocess.run([*_ytdlp.ytdlp_cmd(), "--version"], capture_output=True, text=True, timeout=10)
+    return maybe_update_ytdlp(v.stdout.strip() or "?")
+
+
 YTDLP_MAX_AGE_DAYS = 1  # stable releases are weeks apart; YouTube changes are fixed within days
+YTDLP_SWAP_WAIT_S = 600  # how long a new version waits for the running downloads to end
 
 
 def maybe_update_ytdlp(version):
@@ -258,16 +301,32 @@ def _stamped_today(stamp):
 
 
 def _update_ytdlp(exe, version, stamp):
+    """`yt-dlp -U` replaces the file it runs from, under the first download of a one-click
+    start. So a copy updates itself, and takes the place once it runs and nothing uses the old one."""
+    exe = Path(exe).resolve()
+    aside = exe.with_name("yt-dlp-update")
+    copy = str(aside / exe.name)
     try:
-        r = subprocess.run([exe, "-U"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-        v = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10).stdout.strip()
+        shutil.rmtree(aside, ignore_errors=True)  # left by a server that was stopped
+        aside.mkdir(exist_ok=True)
+        shutil.copy2(exe, copy)
+        r = subprocess.run(
+            [copy, "-U"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180
+        )
         if r.returncode == 0:
+            v = subprocess.run([copy, "--version"], capture_output=True, text=True, timeout=60).stdout.strip()
+            if not v:
+                raise OSError("the new version does not start")
+            if v != version:
+                _ytdlp.swap_in(copy, exe, YTDLP_SWAP_WAIT_S)
             stamp.touch()
-            return f"{v} (updated from {version})" if v and v != version else f"{version} (latest)"
+            return f"{v} (updated from {version})" if v != version else f"{version} (latest)"
         tail = (r.stdout + r.stderr).strip().splitlines()[-1:] or ["no output"]
         print(f"  yt-dlp:           update failed: {tail[0][:150]}")
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"  yt-dlp:           update failed: {e}")
+    finally:
+        shutil.rmtree(aside, ignore_errors=True)
     return f"{version} (could not update — Tools → yt-dlp)"
 
 

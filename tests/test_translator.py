@@ -228,6 +228,83 @@ def test_copied_translations_are_retried_line_by_line():
     assert len(singles) == 2  # the chorus (the same line twice) may share a translation
 
 
+# The end of a real talk (3Nu7vjkXJwY, 541-560 s): one sentence cut over lines 2 and 3
+CUT_SENTENCE = [
+    "ですから、コンテクストをよく理解してください。",
+    "次にすることは、",
+    "大切な言葉のピッチを上げることです。",
+    "最後に、句頭点のところにポーズを入れてください。",
+]
+
+
+def test_a_sentence_cut_in_two_does_not_push_translations_onto_other_lines():
+    """Both replies are what Qwen2.5-7B really answered. Asked for a list of four,
+    it joined the two halves in one slot, moved the next line up and made up a last one."""
+    asked = []
+
+    def qwen(messages, max_tokens, response_format=None, temperature=0.1):
+        fields = response_format["json_schema"]["schema"]["properties"]
+        asked.append(messages[0]["content"])
+        if list(fields) == ["1", "2", "3", "4"]:
+            return json.dumps(
+                {
+                    "1": "So, please understand the context well.",
+                    "2": "Next is to,",
+                    "3": "raise the pitch of important words.",
+                    "4": "Finally, add a pause at the comma.",
+                }
+            )
+        return json.dumps(
+            {
+                "translations": [
+                    "So, please understand the context well.",
+                    "Next, is to raise the pitch of important words.",
+                    "Finally, please add a pause at the beginning of sentences.",
+                    "Please pause at the beginning of the sentence there.",
+                ]
+            }
+        )
+
+    tr = _translator()
+    tr._chat = qwen
+    out = tr.translate_batch(CUT_SENTENCE, "ja", "English")
+    assert "pitch" not in out[1]
+    assert "pitch" in out[2]  # it was on the line before
+    assert "pause" in out[3] and "pause" not in out[2]
+    assert "only part of a sentence" in asked[0]
+
+
+@pytest.mark.parametrize(("target", "prompt"), [("French", ""), ("English", "Translate {src} to {tgt}.")])
+def test_numbered_replies_are_asked_for_only_where_they_scored_better(target, prompt):
+    """French did not gain on the gold set, and a custom prompt was not measured."""
+    asked = []
+
+    def chat(messages, max_tokens, response_format=None, temperature=0.1):
+        asked.append((messages[0]["content"], response_format["json_schema"]["schema"]["properties"]))
+        return json.dumps({"translations": ["Next is", "practice."]})
+
+    tr = _translator()
+    settings = tr._settings
+    tr._settings = lambda: {**settings(), "prompt": prompt}
+    tr._chat = chat
+    assert tr.translate_batch(["次にすることは、", "練習です。"], "ja", target) == ["Next is", "practice."]
+    system, fields = asked[0]
+    assert list(fields) == ["translations"] and "part of a sentence" not in system
+
+
+@pytest.mark.parametrize(
+    ("reply", "read_as"),
+    [
+        ('{"1": "a", "2": "b", "3": "c"}', ["a", "b", "c"]),
+        ('{"3": "c", "1": "a"}', ["a", None, "c"]),  # a missing number leaves its own line empty
+        ('{"translations": {"1": "a", "2": "b"}}', ["a", "b", None]),  # json_object mode: nested
+        ('{"1": "a", "2": "", "99999999999": "x"}', ["a", None, None]),
+    ],
+)
+def test_a_numbered_reply_goes_to_the_lines_it_names(reply, read_as):
+    assert _translate.parse_json_list(reply, "translations", 3) == read_as
+
+
 def test_english_lines_are_not_sent_for_an_english_translation():
     tr = _translator()
     sent = []
@@ -701,7 +778,7 @@ def test_translation_menu_sets_clears_and_redacts_api_key():
         stack.enter_context(patch.object(tl_menu, "ask_input", fake_input))
         stack.enter_context(patch.object(tl_menu, "header", MagicMock()))
         stack.enter_context(patch.object(tl_menu, "pause", MagicMock()))
-        stack.enter_context(patch.object(tl_menu, "translator_state", lambda *a: {"up": True}))
+        stack.enter_context(patch.object(tl_menu, "translator_state", lambda *a: {"up": True, "data": {}}))
         for fn_name in ("info", "warn", "error", "success"):
             stack.enter_context(patch.object(tl_menu, fn_name, say))
         stack.enter_context(patch("config.save_config", saved))

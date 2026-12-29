@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import re
@@ -31,6 +32,7 @@ from yume.ui import C, error, info
 _log = logging.getLogger("pocket_yume")
 
 DOWNLOAD_CHUNK_SIZE = 64 * KiB
+MAX_HEALTH_BYTES = 4 * MiB  # a model list is far smaller; another program may send without end
 
 
 # Global per-process API token cache
@@ -183,12 +185,15 @@ def _bearer_headers(api_key: str = "") -> dict[str, str]:
 
 
 def check_server(host: str, port: int, path: str = "/health", api_key: str = "") -> dict:
-    """Check if a server is responding."""
+    """Check if a server is responding. "code" is its HTTP status, 0 for an answer that is not HTTP."""
     try:
         url = f"http://{host}:{port}{path}"  # noqa: S5332 — local server health check, no TLS on loopback
         req = urllib.request.Request(url, headers=_bearer_headers(api_key))
         with urllib.request.urlopen(req, timeout=3) as resp:  # nosec B310
-            body = resp.read()
+            ctype = str(getattr(resp, "headers", {}).get("Content-Type", ""))
+            if ctype.startswith(("text/event-stream", "multipart/")):  # may never end
+                return {"up": True, "data": {"raw": ""}}
+            body = resp.read(MAX_HEALTH_BYTES)
             try:
                 return {"up": True, "data": json.loads(body)}
             except (json.JSONDecodeError, ValueError):
@@ -200,27 +205,78 @@ def check_server(host: str, port: int, path: str = "/health", api_key: str = "")
             data = json.loads(e.read())
         except Exception:
             data = {}
-        return {"up": False, "data": data if isinstance(data, dict) else {}}
+        return {"up": False, "data": data if isinstance(data, dict) else {}, "code": e.code}
+    except http.client.RemoteDisconnected:  # hung up without a word
+        return {"up": False, "data": {}}
+    except http.client.HTTPException:
+        return {"up": False, "data": {}, "code": 0}
     except Exception:
         return {"up": False, "data": {}}
 
 
-def check_translation_server(host: str, port: int, backend_info: dict | None = None, api_key: str = "") -> dict:
-    """Check translation server health, falling back to raw socket."""
-    bi = backend_info or {"hp": HEALTH_PATH_OPENAI}
-    primary = bi.get("hp", HEALTH_PATH_OPENAI)
+def _lists_models(data) -> bool:
+    """The answer of a translator to "which models": OpenAI's "data", or Ollama's "models"
+    (null while it has none)."""
+    if not isinstance(data, dict):
+        return False
+    key = next((k for k in ("data", "models") if k in data), "")
+    models = data.get(key)
+    if key == "models" and models is None:
+        return True
+    return isinstance(models, list) and all(isinstance(m, dict) and ("id" in m or "name" in m) for m in models)
 
-    st = check_server(host, port, primary, *([api_key] if api_key else []))
+
+def _busy_or_foreign(st: dict, own_routes: bool) -> str:
+    """Who sent this answer without a model list: "busy", "foreign", or "" for no answer at all.
+
+    A translator that loads, is busy or wants a key says so the way OpenAI's API does.
+    own_routes: any server the user set up themselves, which may word it in its own way."""
+    data = st["data"]
     if st["up"]:
-        return st
+        return "busy" if own_routes and "raw" not in data else "foreign"
+    code = st.get("code")
+    if code is None:
+        return ""
+    openai_error = isinstance(data.get("error"), dict) or (code == 401 and isinstance(data.get("detail"), str))
+    if code in (401, 403, 429) or code >= 500:
+        return "busy" if openai_error or own_routes else "foreign"
+    return "busy" if own_routes and code else "foreign"
+
+
+def check_translation_server(host: str, port: int, backend_info: dict | None = None, api_key: str = "") -> dict:
+    """Is a translator at this address? {"up", "data"}, where data["status"] is "busy" for one
+    that loads or works, and "silent" for a program that accepts connections without an answer:
+    a busy translator or not one at all. "foreign": True when another program answered."""
+    bi = backend_info or {"hp": HEALTH_PATH_OPENAI}
+    said = ""
+    for path in dict.fromkeys((bi.get("hp", HEALTH_PATH_OPENAI), HEALTH_PATH_OPENAI)):
+        st = check_server(host, port, path, *([api_key] if api_key else []))
+        if st["up"] and _lists_models(st["data"]):
+            return st
+        said = _busy_or_foreign(st, bool(bi.get("no_model_list")))
+        if said != "foreign":
+            break
+    if said == "busy":
+        return {"up": True, "data": {"status": "busy"}}
+    if said == "foreign":
+        return {"up": False, "data": {}, "foreign": True}
 
     try:
         with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as s:
             s.settimeout(2)
             s.connect((host, int(port)))
-        return {"up": True, "data": {"status": "busy"}}
+        return {"up": True, "data": {"status": "silent"}}
     except Exception:
         return {"up": False, "data": {}}
+
+
+def translator_word(st: dict, down: str = "stopped") -> str:
+    """What to call the state that check_translation_server found."""
+    if st.get("foreign"):
+        return "port taken by another program"
+    if st["up"]:
+        return "no answer" if st["data"].get("status") == "silent" else "running"
+    return down
 
 
 def translator_address(cfg: dict) -> str:
@@ -408,12 +464,7 @@ def discover_servers(cfg: dict, backend_info: dict) -> dict:
     bi = backend_info.get(bk, backend_info.get("custom", {"hp": HEALTH_PATH_OPENAI}))
     t_host = cfg.get("translation_host", "127.0.0.1")
     t_port = cfg.get("translation_port", DEFAULT_TRANSLATION_PORT)
-    t_key = cfg.get("translation_api_key", "")
-    extra = (t_key,) if t_key else ()
-    ts = check_server(t_host, t_port, bi["hp"], *extra)
-    if not ts["up"]:
-        ts = check_server(t_host, t_port, HEALTH_PATH_OPENAI, *extra)
-    results["translation"] = ts["up"]
+    results["translation"] = check_translation_server(t_host, t_port, bi, cfg.get("translation_api_key", ""))["up"]
 
     if not results["translation"] and bk == "ollama":
         for port in [DEFAULT_OLLAMA_PORT, DEFAULT_TRANSLATION_PORT, 8080]:

@@ -349,6 +349,7 @@ class _Supervisor:
         self.procs = servers.Processes(hidden=True)
         self.started = time.time()
         self.translation_restarts = 0
+        self.notice = ""  # what may be wrong although Yume runs
 
     # -- children --------------------------------------------------------------
 
@@ -367,6 +368,7 @@ class _Supervisor:
             # works without it (lines stay untranslated until it is reachable).
             _log.info("translation backend %s: not started by Yume", bk)
             return None
+        self.notice = r.notice
         return r.message() or None
 
     def _start_whisper(self, env: dict) -> str | None:
@@ -442,7 +444,7 @@ class _Supervisor:
             return
         _log.warning("%s stopped — restarting it (%d/%d)", dead[0], self.translation_restarts, MAX_TRANSLATION_RESTARTS)
         err = self._start_translation(servers.build_server_env())
-        self._state("running", err or "")
+        self._state("running", err or self.notice)
 
     def run(self) -> int:
         err = self._start_servers()
@@ -453,7 +455,7 @@ class _Supervisor:
         if not self.procs:
             _log.info("servers were already running (started elsewhere) — nothing to supervise")
             return 0
-        self._state("running")
+        self._state("running", self.notice)
         return self._supervise()
 
     def shutdown(self) -> None:

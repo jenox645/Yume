@@ -377,15 +377,15 @@ class TestStart:
     def test_translation_port_held_by_another_program(self, logs, monkeypatch):
         import yume.ports
 
-        monkeypatch.setattr(servers, "translation_up", lambda cfg, bk: False)
+        monkeypatch.setattr(servers, "translation_state", lambda cfg, bk: {"up": False, "data": {}})
         monkeypatch.setattr(servers, "resolve_gguf", lambda cfg: "m.gguf")
         monkeypatch.setattr(yume.ports, "kill_port_process", lambda port, interactive=True: False)
         procs = servers.Processes()
         r = servers.start_llamacpp(CFG, {}, procs, {})
-        assert r.error == "translation port 59982 is used by another program" and not procs
+        assert "port 59982 is taken by another program" in r.error and "settings" in r.message() and not procs
 
     def test_translation_already_up_is_used(self, monkeypatch):
-        monkeypatch.setattr(servers, "translation_up", lambda cfg, bk: True)
+        monkeypatch.setattr(servers, "translation_state", lambda cfg, bk: {"up": True, "data": {}})
         assert servers.start_llamacpp(CFG, {}, servers.Processes(), {}).already_running
 
     def test_llama_children_write_utf8(self, logs, monkeypatch):
@@ -393,7 +393,7 @@ class TestStart:
 
         seen = {}
         states = iter([False, True])
-        monkeypatch.setattr(servers, "translation_up", lambda cfg, bk: next(states))
+        monkeypatch.setattr(servers, "translation_state", lambda cfg, bk: {"up": next(states), "data": {}})
         monkeypatch.setattr(servers, "resolve_gguf", lambda cfg: "m.gguf")
         monkeypatch.setattr(servers, "llamacpp_command", lambda *a: ["llama-server"])
         monkeypatch.setattr(yume.ports, "kill_port_process", lambda port, interactive=True: True)

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from yume.constants import ARCH, GiB, HEALTH_PATH_OPENAI, PLAT, backend_info, is_online
+from yume.constants import ARCH, GiB, PLAT, backend_info, is_online
 from yume.hardware import detect_gpu, detect_ram_gb, disk_free_gb
 from yume.health import tools_menu_path
-from yume.network import check_server, translator_address, translator_state
+from yume.network import check_server, translator_address, translator_state, translator_word
 from yume.ports import port_owners
 from yume.ui import C, bullet, header, info, section, table, warn
 from yume.utils import _try_import, find_gguf_models, find_tool
@@ -65,23 +65,17 @@ def _status_packages(cfg: dict) -> None:
 def _status_servers(cfg: dict) -> None:
     bi = backend_info(cfg.get("translation_backend", "llamacpp"))
     ws = check_server(cfg["whisper_host"], cfg["whisper_port"], "/health")
-    if is_online(cfg):
-        ts = translator_state(cfg)
-    else:
-        key = cfg.get("translation_api_key", "")
-        extra = (key,) if key else ()
-        ts = check_server(cfg["translation_host"], cfg["translation_port"], bi["hp"], *extra)
-        if not ts["up"]:
-            ts = check_server(cfg["translation_host"], cfg["translation_port"], HEALTH_PATH_OPENAI, *extra)
+    ts = translator_state(cfg)
 
-    def state(up: bool) -> str:
-        return f"{C.GREEN}running{C.RESET}" if up else f"{C.DIM}stopped{C.RESET}"
+    def state(st: dict) -> str:
+        word = translator_word(st)
+        return {"running": C.GREEN, "stopped": C.DIM}.get(word, C.YELLOW) + word + C.RESET
 
     table(
         ["Server", "Address", "Status"],
         [
-            ["Whisper", f"{cfg['whisper_host']}:{cfg['whisper_port']}", state(ws["up"])],
-            [bi["name"], translator_address(cfg), state(ts["up"])],
+            ["Whisper", f"{cfg['whisper_host']}:{cfg['whisper_port']}", state(ws)],
+            [bi["name"], translator_address(cfg), state(ts)],
         ],
         col_styles=[C.CYAN, C.DIM, C.RESET],
         title="Servers",

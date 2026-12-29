@@ -3,8 +3,8 @@
 import os
 import shutil
 import subprocess
-import tempfile
 
+import _audio
 import _state
 import _stream
 import _ytdlp
@@ -101,7 +101,8 @@ def _ytdlp_format_passes(url, label, extra_args, output_template, output_path, p
         tag = f"{label}/{fmt_pass}"
         print(f"[Yume] Trying yt-dlp ({tag}): {url[:80]}...")
         try:
-            result = _run_tool(_ytdlp_audio_cmd(url, fmt_args, extra_args, output_template, pp_opts))
+            with _ytdlp.in_use():
+                result = _run_tool(_ytdlp_audio_cmd(url, fmt_args, extra_args, output_template, pp_opts))
         except subprocess.TimeoutExpired:
             print(f"[Yume] yt-dlp ({label}) timed out")
             raise _TimedOut from None
@@ -189,7 +190,7 @@ def download_full_audio(url, stereo=False):
     (_separate: separating the 16 kHz mono made transcription worse).
     """
     rate, channels = ("44100", "2") if stereo else ("16000", "1")
-    tmp_dir = tempfile.mkdtemp(prefix="yume_")
+    tmp_dir = _audio.temp_dir()
     output_path = os.path.join(tmp_dir, "full_audio.wav")
     is_yt = _ytdlp.is_youtube_url(url)
 
@@ -263,7 +264,7 @@ def download_direct(stream_url):
     valid, err = validate_url(stream_url)
     if not valid:
         return None, f"Invalid URL: {err}"
-    tmp_dir = tempfile.mkdtemp(prefix="yume_direct_")
+    tmp_dir = _audio.temp_dir()
     output_path = os.path.join(tmp_dir, "full_audio.wav")
     try:
         if _ffmpeg_to_wav(stream_url, output_path, "16000", "1", DIRECT_TIMEOUT_S)[0]:

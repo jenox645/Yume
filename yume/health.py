@@ -10,7 +10,7 @@ import sys
 from yume.constants import SERVER_DIR, is_online
 from yume.hardware import detect_gpu, detect_ram_gb, disk_free_gb, recommend_whisper_model
 from yume.network import check_server, translator_address, translator_state
-from yume.ports import get_port_process, is_port_free
+from yume.ports import get_port_process, is_port_free, port_holder
 from yume.ui import C, header, info, panel, success, table, warn
 from yume.utils import _try_import, find_gguf_models, find_tool
 
@@ -175,10 +175,14 @@ def _chk_translation_srv(c, tp):
     if is_online(c):
         detail = f"{translator_address(c)}, subtitle text is sent there"
         return [("Online translator", ts["up"], detail if ts["up"] else f"{translator_address(c)}: {ts['error']}")]
+    if ts["data"].get("status") == "silent":
+        who, ours = port_holder(c.get("translation_host", "127.0.0.1"), tp)
+        detail = "busy (generating)" if ours else f"no answer from {who}: a busy translator, or another program"
+        return [(f"Translation port {tp}", ours, detail)]
     rows = [_port_row("Translation", tp, ts["up"], c.get("translation_backend", "llamacpp") == "llamacpp")]
     if ts["up"]:
         busy = ts["data"].get("status") == "busy"
-        rows.append(("Translation server responding", True, "busy (generating)" if busy else "OK"))
+        rows.append(("Translation server responding", True, "busy or loading" if busy else "OK"))
     return rows
 
 

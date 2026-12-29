@@ -43,6 +43,7 @@ def main():
     signal.signal(signal.SIGINT, _startup.shutdown_handler)
 
     _startup.setup_windows_console_handler()
+    _startup.end_downloads_with_server()
 
     args = _startup.parse_args()
     _startup.configure_logging(args)

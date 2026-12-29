@@ -2,10 +2,22 @@
 
 import os
 import shutil
+import re
 import subprocess
+import tempfile
 
 
 DECODE_TIMEOUT_S = 900
+
+
+def temp_dir():
+    """A new temp folder for one download: yume_<id>_<random>.
+
+    The id is the launcher's (yume.servers.RUN_ID_ENV): when it has stopped this server,
+    it deletes the folders with that id. A server on Windows is ended at once and
+    cannot do it itself. yume_ is what remove_temp and the startup sweep go by."""
+    run = os.environ.get("YUME_RUN_ID", "")
+    return tempfile.mkdtemp(prefix=f"yume_{run}_" if re.fullmatch(r"[0-9a-f]{16}", run) else "yume_")
 
 
 def remove_temp(path):

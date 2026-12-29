@@ -68,7 +68,7 @@ from a content script and an MV3 service worker; see "Why server-side" below.)
      the mix. (Separating Yume's 16 kHz mono instead made transcription worse.)
    - **Plan regions** (`_regions.plan_regions`): region 0 ends at the quietest
      point in [20, 30] s (the stream preview covers it; its lines after the cut
-     are left to region 1), then a cut every ~26 s at the quietest point from
+     are left to region 1, and stay on screen until it is heard), then a cut every ~26 s at the quietest point from
      6 s before to 4 s after it. Regions are exclusive — no overlap.
      Lines are kept inside their region (Whisper stamps lines up to the end of
      its 30 s window, past the audio it was given).
@@ -115,7 +115,12 @@ own template and sampling, with the neighbouring lines as background. Everything
 is the route for general models, and for any model with a custom prompt.
 Batches request **structured output**: `response_format` with a JSON schema of
 exactly N strings (llama.cpp, Ollama ≥ 0.5, LM Studio), which makes dropped or
-merged lines impossible. If the backend rejects `json_schema` it tries
+merged lines impossible. A fixed count does not keep a translation on its own line: given
+a sentence cut over two lines, Qwen2.5 joined the halves in one slot, moved the next lines
+up and made up the last. Into English with the built-in prompt, the schema therefore has one
+field per line, named by its number, and the prompt says a line can be part of a sentence.
+Other targets and custom prompts keep the list (see `tests/gold/RESULTS.md`).
+If the backend rejects `json_schema` it tries
 `json_object`, then plain numbered lines, and remembers what worked per
 endpoint. Missing lines and CJK leaking into a non-CJK target get one
 single-line retry. The model name is sent for every backend except llama.cpp
